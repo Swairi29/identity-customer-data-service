@@ -13,6 +13,38 @@ info:
     - Configure the service for an organization.
     - Share schema attributes and unification rules with child organizations, and select which
       child organizations can use the service.
+
+    ## Source error codes
+
+    The error codes of the sources endpoints, and of the source features of the profile endpoints
+    (`?source=` and the attribute history). A 4xx returns the code in the `code` of the `Error`
+    body. A 500 returns only a `ServerError`, so its code is in the server log, not the response.
+
+    | Code | Status | Meaning |
+    |------|--------|---------|
+    | CDS-15701 | 500 | Adding the source failed. |
+    | CDS-15702 | 500 | Fetching the source or the sources failed. |
+    | CDS-15703 | 500 | Updating the source failed. |
+    | CDS-15704 | 500 | Deleting the source failed. |
+    | CDS-15705 | 500 | Recording the attribute history of a profile write failed; the write is not applied. |
+    | CDS-15706 | 500 | Fetching the attribute history failed (`GET /profiles/{profileId}/sources` and `/sources/history`). |
+    | CDS-15707 | 500 | Transforming the payload of a `?source=` call through the source's transformation failed. |
+    | CDS-18001 | 400 | The body of `POST /sources` is not valid JSON, has a field of the wrong type, or has a field not in the schema. |
+    | CDS-18002 | 400 | `name` is missing, empty after trimming, or longer than 255 characters. |
+    | CDS-18003 | 400 | `icon_url` is missing, not an absolute `https` URL, or longer than 2048 characters. |
+    | CDS-18004 | 400 | `description` is longer than 1024 characters. |
+    | CDS-18005 | 400 | The `sourceId` in the path is not a UUID. |
+    | CDS-18006 | 404 | The organization has no source with this ID. |
+    | CDS-18007 | 409 | Another source of the organization already uses this name. |
+    | CDS-18008 | 400 | The body of `PATCH /sources/{sourceId}` is not valid JSON, sends a field that cannot change (`source_id`, `type`, `created_at`, `updated_at`), sends `null` for `name`, `description` or `icon_url`, or has a field not in the schema. |
+    | CDS-18009 | 400 | The body of `PATCH /sources/{sourceId}` is empty. |
+    | CDS-18010 | 400 | The `?source=` of a profile call is not a source of the organization. |
+    | CDS-18012 | 400 | The transformation linked to the `?source=` source is not `ACTIVE`. |
+    | CDS-18013 | 400 | `transformation_id` is not a UUID, or not a transformation of the organization. |
+    | CDS-18015 | 400 | The `attribute` filter of `GET /profiles/{profileId}/sources/history` is not a tracked attribute. |
+    | CDS-18016 | 400 | `type` is missing from `POST /sources`, or is not `WEBHOOK`, `APPLICATION` or `IDENTITY_PROVIDER`. |
+
+    CDS-18011 and CDS-18014 are retired and reserved.
   version: 0.0.1
   license:
     name: Apache 2.0
@@ -1541,6 +1573,7 @@ paths:
 
         The call returns a 400 when:
         - `name` is missing, empty after trimming, or longer than 255 characters
+        - `type` is missing, or is not `WEBHOOK`, `APPLICATION` or `IDENTITY_PROVIDER` (CDS-18016)
         - `icon_url` is missing, is not an absolute `https` URL, or is longer than 2048 characters
         - `description` is longer than 1024 characters
         - `transformation_id` is not a UUID, or not a transformation of the organization (CDS-18013)
@@ -1557,6 +1590,15 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/SourceRequest'
+            examples:
+              application:
+                summary: An application source with a transformation
+                value:
+                  name: Mobile App
+                  type: APPLICATION
+                  description: Events from the iOS and Android apps
+                  icon_url: https://cdn.example.com/icons/mobile.png
+                  transformation_id: 7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70
       responses:
         '201':
           description: Source added
@@ -1569,6 +1611,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Source'
+              examples:
+                application:
+                  summary: The new source, with the `source_id` CDS generated
+                  value:
+                    source_id: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+                    name: Mobile App
+                    type: APPLICATION
+                    description: Events from the iOS and Android apps
+                    icon_url: https://cdn.example.com/icons/mobile.png
+                    transformation_id: 7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70
+                    created_at: '2026-11-25T06:00:00Z'
+                    updated_at: '2026-11-25T06:00:00Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1605,6 +1659,7 @@ paths:
                   value:
                     - source_id: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
                       name: Mobile App
+                      type: APPLICATION
                       description: Events from the iOS and Android apps
                       icon_url: https://cdn.example.com/icons/mobile.png
                       transformation_id: 7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70
@@ -1612,6 +1667,7 @@ paths:
                       updated_at: '2026-11-25T06:00:00Z'
                     - source_id: 9a4d2e7b-1c3f-4b8a-a6e5-0f2c7d9b3e14
                       name: Salesforce CRM
+                      type: WEBHOOK
                       description: Contacts synced from Salesforce, already in CDS format
                       icon_url: https://cdn.example.com/icons/salesforce.png
                       created_at: '2026-11-20T08:30:00Z'
@@ -1652,6 +1708,7 @@ paths:
                   summary: A source with a linked transformation
                   value:
                     name: Mobile App
+                    type: APPLICATION
                     description: Events from the iOS and Android apps
                     icon_url: https://cdn.example.com/icons/mobile.png
                     transformation_id: 7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70
@@ -1661,6 +1718,7 @@ paths:
                   summary: A source with no transformation (`transformation_id` is absent)
                   value:
                     name: Salesforce CRM
+                    type: WEBHOOK
                     description: Contacts synced from Salesforce, already in CDS format
                     icon_url: https://cdn.example.com/icons/salesforce.png
                     created_at: '2026-11-20T08:30:00Z'
@@ -1693,8 +1751,8 @@ paths:
         The call returns a 400 when:
         - the body is empty (CDS-18009)
         - `name`, `icon_url` or `description` is `null`
-        - it sends `source_id`, `created_at` or `updated_at`, which cannot change, or any other
-          field not listed in the schema
+        - it sends `source_id`, `type`, `created_at` or `updated_at`, which cannot change, or any
+          other field not listed in the schema
 
         Renaming a source does not rewrite the attribute history: each entry of
         `GET /profiles/{profileId}/sources/history` keeps the name the source had at the time of
@@ -1732,6 +1790,7 @@ paths:
                   summary: After renaming and unlinking (`transformation_id` is absent)
                   value:
                     name: Mobile Apps
+                    type: APPLICATION
                     description: Events from the iOS and Android apps
                     icon_url: https://cdn.example.com/icons/mobile.png
                     created_at: '2026-11-25T06:00:00Z'
@@ -2875,6 +2934,7 @@ components:
       description: The body of `POST /sources`. Fields that are not listed here are rejected.
       required:
         - name
+        - type
         - icon_url
       properties:
         name:
@@ -2883,6 +2943,8 @@ components:
           maxLength: 255
           description: Display name of the source, 1 to 255 characters after trimming, unique within the organization.
           example: Mobile App
+        type:
+          $ref: '#/components/schemas/SourceType'
         description:
           type: string
           maxLength: 1024
@@ -2909,7 +2971,7 @@ components:
       additionalProperties: false
       minProperties: 1
       description: |
-        The body of `PATCH /sources/{sourceId}`. Only the fields sent change. `source_id`,
+        The body of `PATCH /sources/{sourceId}`. Only the fields sent change. `source_id`, `type`,
         `created_at` and `updated_at` cannot change and are rejected with a 400, as is any field
         not listed here.
       properties:
@@ -2944,6 +3006,7 @@ components:
         the path (`GET` and `PATCH /sources/{sourceId}`).
       required:
         - name
+        - type
         - description
         - icon_url
         - created_at
@@ -2954,6 +3017,8 @@ components:
           minLength: 1
           maxLength: 255
           example: Mobile App
+        type:
+          $ref: '#/components/schemas/SourceType'
         description:
           type: string
           maxLength: 1024
@@ -2980,6 +3045,21 @@ components:
           readOnly: true
           description: Set by CDS on every change.
           example: '2026-11-25T06:00:00Z'
+
+    SourceType:
+      type: string
+      enum:
+        - WEBHOOK
+        - APPLICATION
+        - IDENTITY_PROVIDER
+      maxLength: 32
+      description: |
+        The kind of source, from the source template chosen in the console. Required on
+        `POST /sources` and fixed after that: `PATCH /sources/{sourceId}` rejects it.
+        - `WEBHOOK`: a system that pushes data to CDS over HTTP, such as a CRM
+        - `APPLICATION`: an application of the organization, such as a web or mobile app
+        - `IDENTITY_PROVIDER`: an identity provider that sends the profile data of its users
+      example: APPLICATION
 
     Source:
       description: |
