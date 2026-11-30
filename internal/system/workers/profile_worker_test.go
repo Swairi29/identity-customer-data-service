@@ -31,6 +31,9 @@ import (
 
 	profileModel "github.com/wso2/identity-customer-data-service/internal/profile/model"
 	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
+	"github.com/wso2/identity-customer-data-service/internal/source/access"
+	"github.com/wso2/identity-customer-data-service/internal/source/lineage"
+	sourceModel "github.com/wso2/identity-customer-data-service/internal/source/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
@@ -229,4 +232,21 @@ func TestCandidateDiscoveryDoesNotRequireApplicationDataTable(t *testing.T) {
 		db.QueryRow(`SELECT profile_status FROM profile_reference WHERE profile_id='incoming'`).Scan(&status),
 	)
 	require.Equal(t, "REFERENCE_PROFILE", status)
+}
+
+// A merge is a system action: it is not checked against source permissions, even when the context of the
+// write that triggered it carried a source that may write nothing.
+func TestAMergeIsNotCheckedAgainstSourcePermissions(t *testing.T) {
+	db := candidateWorkerDB(t)
+	workerProfile(t, db, "existing", "same-user", `{"email":"kasun@example.com"}`, time.Hour)
+	incoming := workerProfile(t, db, "incoming", "same-user", `{"email":"kasun@example.com"}`, 0)
+
+	denyAll := access.WithPermissions(lineage.WithSource(context.Background(), &sourceModel.Source{
+		SourceID: "3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90", Name: "Bare App"}), nil)
+	unifyProfiles(denyAll, tenantOrg.ID, incoming)
+
+	var parent string
+	require.NoError(t, db.QueryRow(
+		`SELECT reference_profile_id FROM profile_reference WHERE profile_id='incoming'`).Scan(&parent))
+	require.Equal(t, "existing", parent, "the profiles were merged")
 }
