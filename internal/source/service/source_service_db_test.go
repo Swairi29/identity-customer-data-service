@@ -84,9 +84,14 @@ func setClock(t *testing.T, at time.Time) {
 	t.Cleanup(func() { now = previous })
 }
 
+// set is a patch field sent with the given value.
+func set(value string) model.OptionalString {
+	return model.OptionalString{Set: true, Value: &value}
+}
+
 // describe is a patch that changes only the description.
 func describe(description string) model.SourcePatch {
-	return model.SourcePatch{Description: &description}
+	return model.SourcePatch{Description: set(description)}
 }
 
 func source(name string) model.Source {

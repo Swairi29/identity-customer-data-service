@@ -90,3 +90,39 @@ func TestSourceRequestToleratesNullTransformation(t *testing.T) {
 		&request))
 	assert.Nil(t, request.ToSource("org-a").TransformationID, "an explicit null is the same as omitted")
 }
+
+func TestSourcePatchNullAndEmpty(t *testing.T) {
+	cases := []struct {
+		body      string
+		isEmpty   bool
+		nullField string
+	}{
+		{`{}`, true, ""},
+		{`{"name":"Mobile Apps"}`, false, ""},
+		{`{"icon_url":"https://cdn.example.com/a.png"}`, false, ""},
+		{`{"description":""}`, false, ""},
+		{`{"transformation_id":null}`, false, ""},
+		{`{"name":null}`, false, "name"},
+		{`{"description":null}`, false, "description"},
+		{`{"icon_url":null}`, false, "icon_url"},
+		{`{"name":"x","icon_url":null}`, false, "icon_url"},
+	}
+	for _, c := range cases {
+		var patch SourcePatch
+		require.NoError(t, json.Unmarshal([]byte(c.body), &patch), c.body)
+		assert.Equal(t, c.isEmpty, patch.IsEmpty(), c.body)
+		assert.Equal(t, c.nullField, patch.NullField(), c.body)
+	}
+
+	var patch SourcePatch
+	assert.Error(t, json.Unmarshal([]byte(`{"name":42}`), &patch), "a number is not a name")
+}
+
+func TestIsImmutableField(t *testing.T) {
+	for _, field := range []string{"source_id", "created_at", "updated_at"} {
+		assert.True(t, IsImmutableField(field), field)
+	}
+	for _, field := range []string{"name", "description", "icon_url", "transformation_id", "org_id"} {
+		assert.False(t, IsImmutableField(field), field)
+	}
+}

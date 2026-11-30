@@ -56,38 +56,67 @@ type SourceRequest struct {
 	TransformationID *string `json:"transformation_id"`
 }
 
-// SourcePatch is the body of PATCH /sources/{sourceId}. Only the fields sent change.
-// Description is a pointer so that a body without it can be told apart from an empty description.
-// TransformationID tells a body without it apart from one with null, which unlinks the transformation.
+// SourcePatch is the body of PATCH /sources/{sourceId}. Only the fields sent change. Each field tells a body
+// without it apart from one with null: null unlinks the transformation, and is rejected for the other fields.
 type SourcePatch struct {
-	Description      *string    `json:"description"`
-	TransformationID OptionalID `json:"transformation_id"`
+	Name             OptionalString `json:"name"`
+	Description      OptionalString `json:"description"`
+	IconURL          OptionalString `json:"icon_url"`
+	TransformationID OptionalString `json:"transformation_id"`
+}
+
+// ImmutableFields are the fields of a source a patch cannot change: CDS generates source_id and sets the
+// timestamps.
+var ImmutableFields = []string{"source_id", "created_at", "updated_at"}
+
+// IsImmutableField reports whether the field is one a patch cannot change.
+func IsImmutableField(field string) bool {
+	for _, immutable := range ImmutableFields {
+		if field == immutable {
+			return true
+		}
+	}
+	return false
 }
 
 // IsEmpty reports whether the patch changes nothing.
 func (p SourcePatch) IsEmpty() bool {
-	return p.Description == nil && !p.TransformationID.Set
+	return !p.Name.Set && !p.Description.Set && !p.IconURL.Set && !p.TransformationID.Set
 }
 
-// OptionalID is a nullable ID field of a patch. Set is false when the field was not sent; when it was,
-// Value is the ID, or nil for null.
-type OptionalID struct {
+// NullField returns the first field sent as null that cannot be null (name, description or icon_url), or ""
+// when there is none. Only transformation_id may be null.
+func (p SourcePatch) NullField() string {
+	for _, field := range []struct {
+		name  string
+		value OptionalString
+	}{{"name", p.Name}, {"description", p.Description}, {"icon_url", p.IconURL}} {
+		if field.value.Set && field.value.Value == nil {
+			return field.name
+		}
+	}
+	return ""
+}
+
+// OptionalString is a string field of a patch that can be absent or null. Set is false when the field was
+// not sent; when it was, Value is the string, or nil for null.
+type OptionalString struct {
 	Set   bool
 	Value *string
 }
 
 // UnmarshalJSON is only called when the field is in the body, so it marks the field as set.
-func (o *OptionalID) UnmarshalJSON(data []byte) error {
+func (o *OptionalString) UnmarshalJSON(data []byte) error {
 	o.Set = true
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		o.Value = nil
 		return nil
 	}
-	var id string
-	if err := json.Unmarshal(data, &id); err != nil {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
 		return err
 	}
-	o.Value = &id
+	o.Value = &value
 	return nil
 }
 

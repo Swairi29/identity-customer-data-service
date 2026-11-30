@@ -124,7 +124,8 @@ func (h *SourceHandler) GetSource(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, source.ToDetailsResponse())
 }
 
-// PatchSource handles PATCH /sources/{sourceId}. The description and the transformation can change.
+// PatchSource handles PATCH /sources/{sourceId}. The name, description, icon URL and transformation can
+// change; source_id, created_at, updated_at and any other field are rejected.
 func (h *SourceHandler) PatchSource(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if err := security.AuthnAndAuthz(r, "source:update"); err != nil {
@@ -143,8 +144,12 @@ func (h *SourceHandler) PatchSource(w http.ResponseWriter, r *http.Request) {
 		description := utils.HandleDecodeError(err, "source")
 		if strings.HasPrefix(err.Error(), "json: unknown field ") {
 			field := strings.Trim(strings.TrimPrefix(err.Error(), "json: unknown field "), `"`)
-			description = "Only 'description' and 'transformation_id' can be updated; '" +
-				field + "' is not allowed."
+			if model.IsImmutableField(field) {
+				description = "'" + field + "' cannot be changed; it is set by CDS."
+			} else {
+				description = "Only 'name', 'description', 'icon_url' and 'transformation_id' can be updated; '" +
+					field + "' is not allowed."
+			}
 		}
 		utils.HandleError(w, badRequest(errors2.UpdateSourceBadRequest, description))
 		return

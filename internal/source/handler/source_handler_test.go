@@ -229,6 +229,17 @@ func TestPatchSource(t *testing.T) {
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &updated))
 	assert.Equal(t, "Events from mobile apps and the wearable", updated.Description)
 	assert.Equal(t, created.Name, updated.Name)
+
+	// name and icon_url can change too, and the response still has no source_id.
+	recorder = env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken,
+		`{"name":"Mobile Apps","icon_url":"https://cdn.example.com/icons/mobile-v2.png"}`, created.SourceID)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	requireNoKey(t, recorder, "source_id", "PATCH does not repeat the ID the caller gave")
+	var renamed model.SourceDetailsResponse
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &renamed))
+	assert.Equal(t, "Mobile Apps", renamed.Name)
+	assert.Equal(t, "https://cdn.example.com/icons/mobile-v2.png", renamed.IconURL)
+	assert.Equal(t, updated.Description, renamed.Description)
 	assert.Equal(t, created.CreatedAt, updated.CreatedAt)
 	assert.False(t, updated.UpdatedAt.Before(created.UpdatedAt))
 }
@@ -237,20 +248,43 @@ func TestPatchSourceErrors(t *testing.T) {
 	env := newSourceHandlerEnv(t)
 	created := env.addMobileApp(t)
 
-	for _, field := range []string{"name", "icon_url", "source_id"} {
+	// The fields CDS sets are named as such.
+	for _, field := range []string{"source_id", "created_at", "updated_at"} {
 		body := fmt.Sprintf(`{"description":"x",%q:"y"}`, field)
 		recorder := env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken, body, created.SourceID)
 		description := requireError(t, recorder, http.StatusBadRequest, errors2.UpdateSourceBadRequest)
-		assert.Equal(t, "Only 'description' and 'transformation_id' can be updated; '"+
-			field+"' is not allowed.", description)
+		assert.Equal(t, "'"+field+"' cannot be changed; it is set by CDS.", description)
 	}
+
+	// Any other field outside the schema is named too.
+	recorder := env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken,
+		`{"description":"x","org_id":"y"}`, created.SourceID)
+	description := requireError(t, recorder, http.StatusBadRequest, errors2.UpdateSourceBadRequest)
+	assert.Equal(t, "Only 'name', 'description', 'icon_url' and 'transformation_id' can be updated; "+
+		"'org_id' is not allowed.", description)
+
+	// null is rejected for every field but transformation_id.
+	for _, field := range []string{"name", "description", "icon_url"} {
+		recorder := env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken,
+			fmt.Sprintf(`{%q:null}`, field), created.SourceID)
+		description := requireError(t, recorder, http.StatusBadRequest, errors2.UpdateSourceBadRequest)
+		assert.Equal(t, "'"+field+"' cannot be null.", description)
+	}
+
+	// A name another source has is a conflict.
+	recorder = env.call(t, env.h.AddSource, http.MethodPost, env.auth.ValidToken,
+		`{"name":"Salesforce CRM","icon_url":"https://cdn.example.com/icons/salesforce.png"}`, "")
+	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
+	recorder = env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken,
+		`{"name":"Salesforce CRM"}`, created.SourceID)
+	requireError(t, recorder, http.StatusConflict, errors2.SourceAlreadyExists)
 
 	for _, body := range []string{"", "{}"} {
 		recorder := env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken, body, created.SourceID)
 		requireError(t, recorder, http.StatusBadRequest, errors2.SourceEmptyUpdate)
 	}
 
-	recorder := env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken,
+	recorder = env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken,
 		`{"description":"x"}`, "abc123")
 	requireError(t, recorder, http.StatusBadRequest, errors2.SourceIDInvalid)
 
@@ -381,6 +415,6 @@ func TestDestinationIDsAreRejected(t *testing.T) {
 	recorder = env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken,
 		`{"destination_ids":[]}`, created.SourceID)
 	description := requireError(t, recorder, http.StatusBadRequest, errors2.UpdateSourceBadRequest)
-	assert.Equal(t, "Only 'description' and 'transformation_id' can be updated; 'destination_ids' is not allowed.",
-		description)
+	assert.Equal(t, "Only 'name', 'description', 'icon_url' and 'transformation_id' can be updated; "+
+		"'destination_ids' is not allowed.", description)
 }

@@ -43,7 +43,7 @@ func (e *sourceEnv) withTransformations(ids ...string) *fakeTransformations {
 }
 
 func linkTo(id *string) model.SourcePatch {
-	return model.SourcePatch{TransformationID: model.OptionalID{Set: true, Value: id}}
+	return model.SourcePatch{TransformationID: model.OptionalString{Set: true, Value: id}}
 }
 
 func TestAddSourceWithATransformation(t *testing.T) {
@@ -134,7 +134,7 @@ func TestUpdateSourceBothFieldsAtOnce(t *testing.T) {
 	added := env.add(t, env.org, "Mobile App")
 
 	patch := linkTo(ptr(transformA))
-	patch.Description = ptr("Linked")
+	patch.Description = set("Linked")
 	updated, err := env.svc.UpdateSource(env.ctx, env.org, added.SourceID, patch)
 	require.NoError(t, err)
 	assert.Equal(t, "Linked", updated.Description)
@@ -147,7 +147,7 @@ func TestUpdateSourceWithABadLinkChangesNothing(t *testing.T) {
 	added := env.add(t, env.org, "Mobile App")
 
 	patch := linkTo(ptr(unknownTransformation))
-	patch.Description = ptr("should not be stored")
+	patch.Description = set("should not be stored")
 	_, err := env.svc.UpdateSource(env.ctx, env.org, added.SourceID, patch)
 	requireClientError(t, err, http.StatusBadRequest, errors2.SourceTransformationInvalid)
 

@@ -639,10 +639,10 @@ var GetSourceByName = newQuery("CDS-SRC-04",
 	`SELECT source_id, org_id, name, description, icon_url, transformation_id, created_at, updated_at FROM sources
 	 WHERE name = $1 AND org_id = $2`)
 
-// UpdateSource writes the editable fields of a source. name and icon_url are not editable.
+// UpdateSource writes the editable fields of a source: name, description, icon_url and transformation_id.
 var UpdateSource = newQuery("CDS-SRC-05",
-	`UPDATE sources SET description = $1, transformation_id = $2, updated_at = $3
-	 WHERE source_id = $4 AND org_id = $5`)
+	`UPDATE sources SET name = $1, description = $2, icon_url = $3, transformation_id = $4, updated_at = $5
+	 WHERE source_id = $6 AND org_id = $7`)
 
 // DeleteSource removes the source of an org with the given ID.
 var DeleteSource = newQuery("CDS-SRC-06",

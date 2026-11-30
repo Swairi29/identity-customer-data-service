@@ -22,9 +22,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/wso2/identity-customer-data-service/internal/source/model"
+	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	dbModel "github.com/wso2/identity-customer-data-service/internal/system/database/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/rows"
@@ -33,9 +35,14 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 )
 
+// ErrNameTaken is returned by a write that the datasource refused because another source of the org has
+// the name, which happens when two requests race for it. The (org_id, name) constraint is the only one a
+// write can break: source_id is a fresh UUID on insert, and an update does not change it.
+var ErrNameTaken = errors.New("another source of the organization has this name")
+
 // AddSource inserts a new source.
 func AddSource(ctx context.Context, source model.Source) error {
-	_, err := execute(ctx, errors2.AddSource, fmt.Sprintf("inserting source %s", source.SourceID),
+	err := writeSource(ctx, errors2.AddSource, fmt.Sprintf("inserting source %s", source.SourceID),
 		scripts.InsertSource, source.SourceID, source.OrgID, source.Name, source.Description, source.IconURL,
 		source.TransformationID, source.CreatedAt, source.UpdatedAt)
 	if err == nil {
@@ -67,13 +74,32 @@ func GetSourceByName(ctx context.Context, name, orgID string) (*model.Source, er
 	return getOne(ctx, "fetching source by name", scripts.GetSourceByName, name, orgID)
 }
 
-// UpdateSource writes the description and transformation of a source and sets its updated_at. A nil
-// transformation ID stores NULL.
+// UpdateSource writes the name, description, icon URL and transformation of a source and sets its
+// updated_at. A nil transformation ID stores NULL.
 func UpdateSource(ctx context.Context, source model.Source) error {
-	_, err := execute(ctx, errors2.UpdateSource, fmt.Sprintf("updating source %s", source.SourceID),
-		scripts.UpdateSource, source.Description, source.TransformationID, source.UpdatedAt, source.SourceID,
-		source.OrgID)
-	return err
+	return writeSource(ctx, errors2.UpdateSource, fmt.Sprintf("updating source %s", source.SourceID),
+		scripts.UpdateSource, source.Name, source.Description, source.IconURL, source.TransformationID,
+		source.UpdatedAt, source.SourceID, source.OrgID)
+}
+
+// writeSource runs an insert or update of a source. A unique constraint violation gives ErrNameTaken; any
+// other failure gives a server error with the given code.
+func writeSource(ctx context.Context, code errors2.ErrorMessage, action string, query dbModel.DBQuery,
+	args ...interface{}) error {
+	dbClient, err := provider.NewDBProvider().GetDBClient()
+	if err != nil {
+		return serverError(code, "Failed to get db client for "+action, err)
+	}
+	defer func() { _ = dbClient.Close() }()
+
+	if _, err := dbClient.ExecuteQueryContext(ctx, query, args...); err != nil {
+		if database.IsUniqueViolation(err) {
+			log.GetLogger().Debug("Name already taken while "+action, log.Error(err))
+			return ErrNameTaken
+		}
+		return serverError(code, "Failed to execute query for "+action, err)
+	}
+	return nil
 }
 
 // DeleteSource removes the source of the org with the given ID. A missing source is not an error.
