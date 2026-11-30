@@ -176,8 +176,7 @@ paths:
         transaction as the profile, so a profile is never stored without it: if the history
         cannot be written, nothing is stored and the call returns a 500 (CDS-15705).
 
-        With `?source=<sourceId>`, CDS then delivers the profile to the source's destinations. A
-        failed delivery does not undo the stored profile. The body depends on the source:
+        With `?source=<sourceId>`, the body depends on the source:
         - no transformation linked: the body is in CDS format, as without `?source=`
         - a transformation linked: the body is in the source's own format and CDS runs it
           through the transformation before storing it
@@ -1544,10 +1543,11 @@ paths:
         - `name` is missing, empty after trimming, or longer than 255 characters
         - `icon_url` is missing, is not an absolute `https` URL, or is longer than 2048 characters
         - `description` is longer than 1024 characters
-        - `transformation_id` is not a transformation of the organization (CDS-18013)
-        - an entry of `destination_ids` is not a destination of the organization, or is repeated (CDS-18014)
+        - `transformation_id` is not a UUID, or not a transformation of the organization (CDS-18013)
 
         A `name` that another source of the organization already uses gives a 409.
+
+        The response is the new source with its `source_id`; this is where the caller learns it.
 
         <br><b>Scope required:</b> `source:create`
       operationId: addSource
@@ -1584,7 +1584,9 @@ paths:
       summary: Get all sources
       description: |
         The sources of the organization, newest first. The response is a plain array, without
-        pagination; an organization with no sources gets an empty array.
+        pagination; an organization with no sources gets an empty array. Each item has its
+        `source_id`, so the items can be told apart. `transformation_id` is present only on a
+        source with a linked transformation.
 
         <br><b>Scope required:</b> `source:view`
       operationId: getAllSources
@@ -1597,6 +1599,26 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Source'
+              examples:
+                twoSources:
+                  summary: One source with a transformation, one without
+                  value:
+                    - source_id: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+                      name: Mobile App
+                      description: Events from the iOS and Android apps
+                      icon_url: https://cdn.example.com/icons/mobile.png
+                      transformation_id: 7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70
+                      created_at: '2026-11-25T06:00:00Z'
+                      updated_at: '2026-11-25T06:00:00Z'
+                    - source_id: 9a4d2e7b-1c3f-4b8a-a6e5-0f2c7d9b3e14
+                      name: Salesforce CRM
+                      description: Contacts synced from Salesforce, already in CDS format
+                      icon_url: https://cdn.example.com/icons/salesforce.png
+                      created_at: '2026-11-20T08:30:00Z'
+                      updated_at: '2026-11-22T14:10:00Z'
+                empty:
+                  summary: An organization with no sources
+                  value: []
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1613,7 +1635,8 @@ paths:
       tags: [Sources]
       summary: Get source by ID
       description: |
-        A `sourceId` that is not a UUID gives a 400.
+        A `sourceId` that is not a UUID gives a 400. The response does not repeat `source_id`,
+        which the caller already gave in the path.
 
         <br><b>Scope required:</b> `source:view`
       operationId: getSource
@@ -1623,7 +1646,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Source'
+                $ref: '#/components/schemas/SourceDetails'
+              examples:
+                withTransformation:
+                  summary: A source with a linked transformation
+                  value:
+                    name: Mobile App
+                    description: Events from the iOS and Android apps
+                    icon_url: https://cdn.example.com/icons/mobile.png
+                    transformation_id: 7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70
+                    created_at: '2026-11-25T06:00:00Z'
+                    updated_at: '2026-11-25T06:00:00Z'
+                withoutTransformation:
+                  summary: A source with no transformation (`transformation_id` is absent)
+                  value:
+                    name: Salesforce CRM
+                    description: Contacts synced from Salesforce, already in CDS format
+                    icon_url: https://cdn.example.com/icons/salesforce.png
+                    created_at: '2026-11-20T08:30:00Z'
+                    updated_at: '2026-11-22T14:10:00Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1636,13 +1677,30 @@ paths:
           $ref: '#/components/responses/InternalServerError'
     patch:
       tags: [Sources]
-      summary: Update a source's description and links
+      summary: Update a source
       description: |
-        Changes `description`, `transformation_id` and `destination_ids`; only the fields sent
-        change. `transformation_id: null` unlinks the transformation, and `destination_ids`
-        replaces the whole list. `name`, `icon_url`, `source_id` and any other field are
-        rejected with a 400, as is an empty body. The link IDs are checked as on `POST`
-        (CDS-18013, CDS-18014). `updated_at` is set to the time of the call.
+        Changes `name`, `description`, `icon_url` and `transformation_id`; only the fields sent
+        change. `transformation_id: null` unlinks the transformation, and is the only way to
+        unlink it. `updated_at` is set by CDS to the time of the call.
+
+        The fields are checked as on `POST`:
+        - `name` must be 1 to 255 characters after trimming, and unique in the organization
+          (another source with the name gives a 409, CDS-18007)
+        - `icon_url` must be an absolute `https` URL of at most 2048 characters
+        - `description` must be at most 1024 characters
+        - `transformation_id` must be a UUID and a transformation of the organization (CDS-18013)
+
+        The call returns a 400 when:
+        - the body is empty (CDS-18009)
+        - `name`, `icon_url` or `description` is `null`
+        - it sends `source_id`, `created_at` or `updated_at`, which cannot change, or any other
+          field not listed in the schema
+
+        Renaming a source does not rewrite the attribute history: each entry of
+        `GET /profiles/{profileId}/sources/history` keeps the name the source had at the time of
+        that change, as it does for a deleted source.
+
+        The response does not repeat `source_id`, which the caller already gave in the path.
 
         <br><b>Scope required:</b> `source:update`
       operationId: patchSource
@@ -1652,13 +1710,32 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/SourcePatch'
+            examples:
+              renameAndUnlink:
+                summary: Rename the source and unlink its transformation
+                value:
+                  name: Mobile Apps
+                  transformation_id: null
+              changeIcon:
+                summary: Change only the icon
+                value:
+                  icon_url: https://cdn.example.com/icons/mobile-v2.png
       responses:
         '200':
           description: Source updated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Source'
+                $ref: '#/components/schemas/SourceDetails'
+              examples:
+                renameAndUnlink:
+                  summary: After renaming and unlinking (`transformation_id` is absent)
+                  value:
+                    name: Mobile Apps
+                    description: Events from the iOS and Android apps
+                    icon_url: https://cdn.example.com/icons/mobile.png
+                    created_at: '2026-11-25T06:00:00Z'
+                    updated_at: '2026-11-30T09:45:00Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1667,13 +1744,15 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/SourceNotFound'
+        '409':
+          $ref: '#/components/responses/SourceConflict'
         '500':
           $ref: '#/components/responses/InternalServerError'
     delete:
       tags: [Sources]
       summary: Delete source
       description: |
-        Deletes the source and its destination links. The profiles it wrote are not changed,
+        Deletes the source. The profiles it wrote are not changed,
         and their `GET /profiles/{profileId}/sources/history` keeps the source's name.
 
         The call is idempotent: deleting a source that does not exist also returns a 204. A
@@ -2802,7 +2881,7 @@ components:
           type: string
           minLength: 1
           maxLength: 255
-          description: Display name of the source, unique within the organization.
+          description: Display name of the source, 1 to 255 characters after trimming, unique within the organization.
           example: Mobile App
         description:
           type: string
@@ -2818,91 +2897,78 @@ components:
         transformation_id:
           type: string
           format: uuid
-          nullable: true
           description: |
-            Transformation that turns this source's payloads into CDS format. Must belong to the
-            organization. Omitted or `null`, the source has no transformation and sends its
-            payloads to the profile API in CDS format.
+            Optional. Omit it for a source with no transformation. Given, it must be a
+            transformation of the organization, which turns this source's payloads into CDS
+            format. A source with no transformation sends its payloads to the profile API in CDS
+            format.
           example: 7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70
-        destination_ids:
-          type: array
-          uniqueItems: true
-          description: Destinations that receive the profiles this source writes. Each must belong to the organization.
-          items:
-            type: string
-            format: uuid
-          default: []
-          example: [c2d9a4e1-6b3f-4a7e-8d5c-1e9f0b2a3c4d]
 
     SourcePatch:
       type: object
       additionalProperties: false
       minProperties: 1
       description: |
-        The body of `PATCH /sources/{sourceId}`. Only the fields sent change. `name`, `icon_url`
-        and `source_id` cannot change.
+        The body of `PATCH /sources/{sourceId}`. Only the fields sent change. `source_id`,
+        `created_at` and `updated_at` cannot change and are rejected with a 400, as is any field
+        not listed here.
       properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: New display name, 1 to 255 characters after trimming, unique within the organization. `null` is rejected.
+          example: Mobile Apps
         description:
           type: string
           maxLength: 1024
+          description: New description. `""` clears it; `null` is rejected.
           example: Events from the mobile apps and the wearable
+        icon_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: New absolute `https` icon URL. `null` is rejected.
+          example: https://cdn.example.com/icons/mobile-v2.png
         transformation_id:
           type: string
           format: uuid
           nullable: true
-          description: The transformation to link. `null` unlinks the current one.
+          description: The transformation to link. `null` unlinks the current one; it is the only way to unlink it.
           example: 7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70
-        destination_ids:
-          type: array
-          uniqueItems: true
-          description: Replaces the whole list of linked destinations. `[]` removes them all; `null` is rejected.
-          items:
-            type: string
-            format: uuid
-          example: [c2d9a4e1-6b3f-4a7e-8d5c-1e9f0b2a3c4d]
 
-    Source:
+    SourceDetails:
       type: object
+      description: |
+        A source without its `source_id`. Returned by the calls that already name the source in
+        the path (`GET` and `PATCH /sources/{sourceId}`).
       required:
-        - source_id
         - name
         - description
         - icon_url
-        - transformation_id
-        - destination_ids
         - created_at
         - updated_at
       properties:
-        source_id:
-          type: string
-          format: uuid
-          readOnly: true
-          description: Identifier CDS generated when the source was added.
-          example: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
         name:
           type: string
+          minLength: 1
+          maxLength: 255
           example: Mobile App
         description:
           type: string
+          maxLength: 1024
           description: Empty when none was given.
           example: Events from the iOS and Android apps
         icon_url:
           type: string
           format: uri
+          maxLength: 2048
           example: https://cdn.example.com/icons/mobile.png
         transformation_id:
           type: string
           format: uuid
-          nullable: true
-          description: The linked transformation, `null` when none is linked.
+          description: The linked transformation. Present only when a transformation is linked.
           example: 7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70
-        destination_ids:
-          type: array
-          description: The linked destinations, sorted by ID. Empty when none are linked, never null.
-          items:
-            type: string
-            format: uuid
-          example: [c2d9a4e1-6b3f-4a7e-8d5c-1e9f0b2a3c4d]
         created_at:
           type: string
           format: date-time
@@ -2912,7 +2978,25 @@ components:
           type: string
           format: date-time
           readOnly: true
+          description: Set by CDS on every change.
           example: '2026-11-25T06:00:00Z'
+
+    Source:
+      description: |
+        A source with its `source_id`. Returned by `POST /sources`, where the caller learns the
+        new ID, and by `GET /sources`, where it tells the items apart.
+      allOf:
+        - type: object
+          required:
+            - source_id
+          properties:
+            source_id:
+              type: string
+              format: uuid
+              readOnly: true
+              description: Identifier CDS generated when the source was added, a lowercase UUID.
+              example: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+        - $ref: '#/components/schemas/SourceDetails'
 
     AttributeSource:
       type: object
