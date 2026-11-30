@@ -87,18 +87,34 @@ func newSourceEnv(t *testing.T) *sourceEnv {
 	return env
 }
 
-// addSource adds a source and remembers its key, so call sends it with ?source=.
+// addSource adds a source that may read and write both traits of the env's schema, traits.city and
+// traits.age, and remembers its key, so call sends it with ?source=.
 func (e *sourceEnv) addSource(t *testing.T, name string, transformationID *string) *sourceModel.CreatedSource {
+	t.Helper()
+	return e.addSourceWith(t, name, transformationID, []sourceModel.AttributePermission{
+		readWrite("traits.city"), readWrite("traits.age")})
+}
+
+// addSourceWith adds a source with exactly the given permissions, and remembers its key.
+func (e *sourceEnv) addSourceWith(t *testing.T, name string, transformationID *string,
+	permissions []sourceModel.AttributePermission) *sourceModel.CreatedSource {
 	t.Helper()
 	source, err := e.svc.AddSource(e.ctx, e.org, sourceModel.Source{Name: name,
 		Type: sourceModel.SourceTypeApplication, IconURL: "https://cdn.example.com/icon.png",
 		TransformationID: transformationID})
+	require.NoError(t, err)
+	_, err = e.svc.ReplacePermissions(e.ctx, e.org, source.SourceID, permissions)
 	require.NoError(t, err)
 	if e.sourceKeys == nil {
 		e.sourceKeys = map[string]string{}
 	}
 	e.sourceKeys[source.SourceID] = source.APIKey
 	return source
+}
+
+func readWrite(attribute string) sourceModel.AttributePermission {
+	return sourceModel.AttributePermission{Attribute: attribute,
+		Permission: sourceModel.Permission{Read: true, Write: true}}
 }
 
 // latest returns the newest history entry of an attribute of a profile, as "action by source".

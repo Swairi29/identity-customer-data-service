@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	profileModel "github.com/wso2/identity-customer-data-service/internal/profile/model"
+	"github.com/wso2/identity-customer-data-service/internal/source/access"
 	"github.com/wso2/identity-customer-data-service/internal/source/lineage"
 	sourceModel "github.com/wso2/identity-customer-data-service/internal/source/model"
 	sourceStore "github.com/wso2/identity-customer-data-service/internal/source/store"
@@ -57,9 +58,14 @@ func (e *profileEnv) entries(t *testing.T, profileID string) []entry {
 	return out
 }
 
+// fromSource is the context of a profile write by the named source, which may write every attribute these
+// tests use: the history, not the permissions, is what they check.
 func fromSource(name string) context.Context {
-	return lineage.WithSource(context.Background(), &sourceModel.Source{
+	ctx := lineage.WithSource(context.Background(), &sourceModel.Source{
 		SourceID: "3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90", Name: name})
+	readWrite := sourceModel.Permission{Read: true, Write: true}
+	return access.WithPermissions(ctx, map[string]sourceModel.Permission{
+		"identity_attributes.email": readWrite, "traits.age": readWrite, "traits.city": readWrite})
 }
 
 func TestCreatingAProfileSetsEachAttribute(t *testing.T) {

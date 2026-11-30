@@ -49,6 +49,7 @@ import (
 	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
 	"github.com/wso2/identity-customer-data-service/internal/profile_schema/identitysource"
 	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
+	"github.com/wso2/identity-customer-data-service/internal/source/access"
 	"github.com/wso2/identity-customer-data-service/internal/source/lineage"
 	sourceModel "github.com/wso2/identity-customer-data-service/internal/source/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
@@ -204,6 +205,11 @@ func (ps *ProfilesService) CreateProfile(ctx context.Context,
 		},
 		CreatedAt: createdTime,
 		UpdatedAt: createdTime,
+	}
+
+	// A source may only write the attributes it has write permission for; the check is a no-op without one.
+	if err := access.CheckWrite(ctx, lineage.Diff(lineage.Attributes{}, attributesOf(profile))); err != nil {
+		return nil, err
 	}
 
 	// Every attribute of the new profile is a change, made by the source of the request (or none).
@@ -936,6 +942,12 @@ func (ps *ProfilesService) updateProfile(ctx context.Context, profileID string, 
 			CreatedAt:          masterProfile.CreatedAt,
 			ProfileStatus:      masterProfile.ProfileStatus,
 		}
+	}
+
+	// A source may only change the attributes it has write permission for, checked against the data the update
+	// replaces. Resending a value an attribute has is not a change. The check is a no-op without a source.
+	if err := access.CheckWrite(ctx, lineage.Diff(attributesOf(stored), attributesOf(profileToUpDate))); err != nil {
+		return nil, err
 	}
 
 	// Only the attributes whose value the update changes enter the history.

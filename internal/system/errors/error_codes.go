@@ -672,4 +672,8 @@ var (
 		Code:    errorPrefix + "18021",
 		Message: "Write permission requires read permission.",
 	}
+	SourceWriteNotPermitted = ErrorMessage{
+		Code:    errorPrefix + "18022",
+		Message: "Source not permitted to write.",
+	}
 )

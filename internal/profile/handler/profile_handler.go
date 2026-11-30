@@ -42,6 +42,7 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/profile/model"
 	"github.com/wso2/identity-customer-data-service/internal/profile/provider"
 	profileService "github.com/wso2/identity-customer-data-service/internal/profile/service"
+	sourceModel "github.com/wso2/identity-customer-data-service/internal/source/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/authn"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
@@ -98,7 +99,7 @@ func (ph *ProfileHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
 		utils.HandleError(w, clientError)
 		return
 	}
-	source, err := requestSource(ctx, r, org)
+	source, permissions, err := requestSource(ctx, r, org)
 	if err != nil {
 		utils.HandleError(w, err)
 		return
@@ -134,6 +135,9 @@ func (ph *ProfileHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		profile = &filtered
 	}
+	// The source sees only the attributes it may read, on top of the consent filter, in CDS format: before
+	// the reverse transformation, so it never receives an attribute it cannot read.
+	profile = readableProfile(source, permissions, profile)
 
 	response, err := responseInSourceFormat(ctx, org, source, profile)
 	if err != nil {
@@ -562,12 +566,12 @@ func (ph *ProfileHandler) InitProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	source, err := requestSource(ctx, r, org)
+	source, permissions, err := requestSource(ctx, r, org)
 	if err != nil {
 		utils.HandleError(w, err)
 		return
 	}
-	ctx = writeContext(ctx, source)
+	ctx = writeContext(ctx, source, permissions)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		utils.HandleError(w, errors2.NewClientError(errors2.ErrorMessage{
@@ -604,7 +608,7 @@ func (ph *ProfileHandler) InitProfile(w http.ResponseWriter, r *http.Request) {
 	// Check if a valid cookie exists
 	profileCookie, err := r.Cookie(constants.ProfileCookie)
 	if err == nil && profileCookie.Value != "" {
-		if ph.handleExistingCookie(w, r, org.ID, profileCookie.Value) {
+		if ph.handleExistingCookie(w, r, org.ID, profileCookie.Value, source, permissions) {
 			return
 		}
 	}
@@ -626,6 +630,7 @@ func (ph *ProfileHandler) InitProfile(w http.ResponseWriter, r *http.Request) {
 	// Create and set a new cookie
 	setProfileCookie(w, cookie.CookieID, r)
 
+	profileResponse = readableProfile(source, permissions, profileResponse)
 	profileResponse.AnonymousTracker = cookie.CookieID
 
 	w.Header().Set("Location", profileResponse.Meta.Location)
@@ -633,8 +638,9 @@ func (ph *ProfileHandler) InitProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 // Handles existing cookie logic, returns true if response was already written
+// With a source, the profile returned has only the attributes the source may read.
 func (ph *ProfileHandler) handleExistingCookie(w http.ResponseWriter, r *http.Request, orgID string,
-	cookieVal string) bool {
+	cookieVal string, source *sourceModel.Source, permissions map[string]sourceModel.Permission) bool {
 	ctx := r.Context()
 
 	profilesProvider := provider.NewProfilesProvider()
@@ -656,6 +662,7 @@ func (ph *ProfileHandler) handleExistingCookie(w http.ResponseWriter, r *http.Re
 	}
 
 	setProfileCookie(w, cookieObj.CookieID, r)
+	profileResponse = readableProfile(source, permissions, profileResponse)
 	profileResponse.AnonymousTracker = cookieObj.CookieID
 	utils.RespondJSON(w, http.StatusOK, profileResponse, constants.ProfileResource)
 	return true
@@ -776,7 +783,7 @@ func (ph *ProfileHandler) PatchProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	source, err := requestSource(ctx, r, org)
+	source, permissions, err := requestSource(ctx, r, org)
 	if err != nil {
 		utils.HandleError(w, err)
 		return
@@ -796,7 +803,7 @@ func (ph *ProfileHandler) PatchProfile(w http.ResponseWriter, r *http.Request) {
 		utils.HandleError(w, err)
 		return
 	}
-	ctx = writeContext(ctx, source)
+	ctx = writeContext(ctx, source, permissions)
 	if _, ok := patchData["user_id"]; ok {
 		clientError := errors2.NewClientError(errors2.ErrorMessage{
 			Code:        errors2.UpdateProfile.Code,
@@ -815,7 +822,8 @@ func (ph *ProfileHandler) PatchProfile(w http.ResponseWriter, r *http.Request) {
 		utils.HandleError(w, err)
 		return
 	}
-	utils.RespondJSON(w, http.StatusOK, profileResponse, constants.ProfileResource)
+	utils.RespondJSON(w, http.StatusOK, readableProfile(source, permissions, profileResponse),
+		constants.ProfileResource)
 }
 
 // LinkProfile links an anonymous profile to a user
