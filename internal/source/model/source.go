@@ -25,7 +25,9 @@ import (
 	"time"
 )
 
-// Field limits of a source.
+// Field limits of a source, in characters (runes), not bytes. They match the minLength/maxLength of
+// SourceRequest, SourcePatch and SourceDetails in api/customer-data-service.yaml, and the column sizes of
+// the sources table in every dbscripts/*.sql, test/setup/schema.sql and migration 004. Change them together.
 const (
 	MaxNameLength        = 255
 	MaxDescriptionLength = 1024

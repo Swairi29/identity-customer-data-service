@@ -24,8 +24,6 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/google/uuid"
-
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
 	"github.com/wso2/identity-customer-data-service/internal/source/model"
 	"github.com/wso2/identity-customer-data-service/internal/source/store"
@@ -37,11 +35,11 @@ import (
 // transformation needs it to be active (else CDS-18012), so a request fails before anything is stored.
 func (s *SourceService) ResolveRequestSource(ctx context.Context, org orgModel.Ref, sourceID string) (
 	*model.Source, error) {
-	parsed, err := uuid.Parse(sourceID)
-	if err != nil || len(sourceID) != 36 {
+	id, ok := canonicalUUID(sourceID)
+	if !ok {
 		return nil, notRegistered(org, sourceID)
 	}
-	source, err := store.GetSourceByID(ctx, parsed.String(), org.ID)
+	source, err := store.GetSourceByID(ctx, id, org.ID)
 	if err != nil {
 		return nil, err
 	}

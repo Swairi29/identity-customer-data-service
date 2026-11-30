@@ -254,9 +254,11 @@ func validateDescription(description string) error {
 	return nil
 }
 
-// isValidIconURL accepts an absolute https URL with a host, of at most MaxIconURLLength characters.
+// isValidIconURL accepts an absolute https URL with a host, of at most MaxIconURLLength characters. Like
+// name and description it counts characters (runes), not bytes, which is what every column stores: VARCHAR
+// in PostgreSQL, MySQL and SQLite, NVARCHAR in MSSQL and VARCHAR2 with CHAR semantics in Oracle.
 func isValidIconURL(raw string) bool {
-	if raw == "" || len(raw) > model.MaxIconURLLength || strings.TrimSpace(raw) != raw {
+	if raw == "" || utf8.RuneCountInString(raw) > model.MaxIconURLLength || strings.TrimSpace(raw) != raw {
 		return false
 	}
 	parsed, err := url.Parse(raw)
@@ -268,12 +270,12 @@ func isValidIconURL(raw string) bool {
 
 // parseSourceID checks that the ID is a UUID and returns it in its canonical form.
 func parseSourceID(sourceID string) (string, error) {
-	parsed, err := uuid.Parse(sourceID)
-	if err != nil || len(sourceID) != 36 {
+	id, ok := canonicalUUID(sourceID)
+	if !ok {
 		return "", clientError(errors2.SourceIDInvalid, http.StatusBadRequest,
 			fmt.Sprintf("'%s' is not a valid UUID.", sourceID))
 	}
-	return parsed.String(), nil
+	return id, nil
 }
 
 // rejectTakenName gives a 409 when another source of the org than exceptID already has the name. exceptID

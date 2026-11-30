@@ -24,8 +24,6 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/google/uuid"
-
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
 )
 
@@ -80,12 +78,11 @@ func validateTransformationLink(ctx context.Context, lookup TransformationLookup
 	if transformationID == nil {
 		return nil, nil
 	}
-	parsed, err := uuid.Parse(*transformationID)
-	if err != nil || len(*transformationID) != 36 {
+	id, ok := canonicalUUID(*transformationID)
+	if !ok {
 		return nil, clientError(errors2.SourceTransformationInvalid, http.StatusBadRequest,
 			fmt.Sprintf("'%s' is not a valid UUID.", *transformationID))
 	}
-	id := parsed.String()
 
 	transformation, err := lookup.GetTransformation(ctx, orgID, id)
 	if errors.Is(err, ErrLinksNotConfigured) {
