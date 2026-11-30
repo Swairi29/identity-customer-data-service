@@ -128,9 +128,9 @@ func TestAddSourceReturnsTheCreatedSource(t *testing.T) {
 	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
 	var body map[string]interface{}
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
-	assert.ElementsMatch(t, []string{"source_id", "name", "description", "icon_url", "transformation_id",
-		"created_at", "updated_at"}, keys(body),
-		"the body has the fields of the Source schema, and no org_id")
+	assert.ElementsMatch(t, []string{"source_id", "name", "description", "icon_url", "created_at",
+		"updated_at"}, keys(body),
+		"the body has the fields of the Source schema, no org_id, and no transformation_id when none is linked")
 
 	sourceID := body["source_id"].(string)
 	_, err := uuid.Parse(sourceID)
@@ -188,11 +188,23 @@ func TestGetSources(t *testing.T) {
 	require.Len(t, listed, 1)
 	assert.Equal(t, created, listed[0])
 
+	assert.Contains(t, recorder.Body.String(), `"source_id":"`+created.SourceID+`"`,
+		"the list keeps source_id, so the items can be told apart")
+
 	recorder = env.call(t, env.h.GetSource, http.MethodGet, env.auth.ValidToken, "", created.SourceID)
 	require.Equal(t, http.StatusOK, recorder.Code)
-	var fetched model.SourceResponse
+	var fetched model.SourceDetailsResponse
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &fetched))
-	assert.Equal(t, created, fetched)
+	assert.Equal(t, created.SourceDetailsResponse, fetched)
+	requireNoKey(t, recorder, "source_id", "GET by ID does not repeat the ID the caller gave")
+}
+
+// requireNoKey checks that the JSON object of the response has no such key.
+func requireNoKey(t *testing.T, recorder *httptest.ResponseRecorder, key, msg string) {
+	t.Helper()
+	var body map[string]interface{}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
+	assert.NotContains(t, keys(body), key, msg)
 }
 
 func TestGetSourceErrors(t *testing.T) {
@@ -212,7 +224,8 @@ func TestPatchSource(t *testing.T) {
 	recorder := env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken,
 		`{"description":"Events from mobile apps and the wearable"}`, created.SourceID)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	var updated model.SourceResponse
+	requireNoKey(t, recorder, "source_id", "PATCH does not repeat the ID the caller gave")
+	var updated model.SourceDetailsResponse
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &updated))
 	assert.Equal(t, "Events from mobile apps and the wearable", updated.Description)
 	assert.Equal(t, created.Name, updated.Name)
@@ -302,23 +315,29 @@ func keys(m map[string]interface{}) []string {
 func TestSourceWithoutTransformation(t *testing.T) {
 	env := newSourceHandlerEnv(t)
 
-	// Omitted and null both give a source with no transformation, returned as null.
+	// Omitted and an explicit null both give a source with no transformation, and the field is left out of
+	// every response rather than returned as null.
 	created := env.addMobileApp(t)
 	assert.Nil(t, created.TransformationID)
 	recorder := env.call(t, env.h.GetSource, http.MethodGet, env.auth.ValidToken, "", created.SourceID)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	assert.Contains(t, recorder.Body.String(), `"transformation_id":null`)
+	requireNoKey(t, recorder, "transformation_id", "GET by ID")
+
+	recorder = env.call(t, env.h.GetAllSources, http.MethodGet, env.auth.ValidToken, "", "")
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.NotContains(t, recorder.Body.String(), "transformation_id", "GET /sources")
 
 	recorder = env.call(t, env.h.AddSource, http.MethodPost, env.auth.ValidToken,
 		`{"name":"Booking App","icon_url":"https://cdn.example.com/b.png","transformation_id":null}`, "")
 	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
-	assert.Contains(t, recorder.Body.String(), `"transformation_id":null`)
+	requireNoKey(t, recorder, "transformation_id", "POST with an explicit null")
 
 	// A patch with only transformation_id: null is not empty, and keeps the description.
 	recorder = env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken,
 		`{"transformation_id":null}`, created.SourceID)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	var patched model.SourceResponse
+	requireNoKey(t, recorder, "transformation_id", "PATCH that unlinks")
+	var patched model.SourceDetailsResponse
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &patched))
 	assert.Nil(t, patched.TransformationID)
 	assert.Equal(t, created.Description, patched.Description)

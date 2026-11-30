@@ -103,7 +103,7 @@ func (h *SourceHandler) GetAllSources(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, responses)
 }
 
-// GetSource handles GET /sources/{sourceId}.
+// GetSource handles GET /sources/{sourceId}. The response has no source_id.
 func (h *SourceHandler) GetSource(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if err := security.AuthnAndAuthz(r, "source:view"); err != nil {
@@ -120,7 +120,8 @@ func (h *SourceHandler) GetSource(w http.ResponseWriter, r *http.Request) {
 		utils.HandleError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, source.ToResponse())
+	// The caller gave the ID in the path, so the response does not repeat it.
+	writeJSON(w, http.StatusOK, source.ToDetailsResponse())
 }
 
 // PatchSource handles PATCH /sources/{sourceId}. The description and the transformation can change.
@@ -164,7 +165,8 @@ func (h *SourceHandler) PatchSource(w http.ResponseWriter, r *http.Request) {
 		utils.HandleError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, source.ToResponse())
+	// The caller gave the ID in the path, so the response does not repeat it.
+	writeJSON(w, http.StatusOK, source.ToDetailsResponse())
 }
 
 // DeleteSource handles DELETE /sources/{sourceId}. Deleting a source that does not exist also gives a 204.

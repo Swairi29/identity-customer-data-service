@@ -51,7 +51,8 @@ type SourceRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	IconURL     string `json:"icon_url"`
-	// TransformationID is optional; omitted or null, no transformation is linked.
+	// TransformationID is optional: omitted, no transformation is linked. An explicit null is tolerated and
+	// means the same, though the contract does not advertise it.
 	TransformationID *string `json:"transformation_id"`
 }
 
@@ -90,16 +91,23 @@ func (o *OptionalID) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// SourceResponse is the API representation of a source. org_id is internal and never returned.
-type SourceResponse struct {
-	SourceID    string `json:"source_id"`
+// SourceDetailsResponse is a source without its ID: the response of the calls that already name the source
+// in the path (GET and PATCH /sources/{sourceId}). org_id is internal and never returned.
+type SourceDetailsResponse struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	IconURL     string `json:"icon_url"`
-	// TransformationID is null when no transformation is linked.
-	TransformationID *string   `json:"transformation_id"`
+	// TransformationID is left out of the JSON when no transformation is linked; it is never null.
+	TransformationID *string   `json:"transformation_id,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// SourceResponse is a source with its ID: the response of POST /sources, where the caller learns the new
+// ID, and the items of GET /sources. The embedded details are flattened into the same JSON object.
+type SourceResponse struct {
+	SourceID string `json:"source_id"`
+	SourceDetailsResponse
 }
 
 // ToSource converts a request into a source of the given org. The server-set fields are left empty.
@@ -114,10 +122,14 @@ func (r SourceRequest) ToSource(orgID string) Source {
 	}
 }
 
-// ToResponse converts a source to its API representation, with the timestamps in UTC.
+// ToResponse converts a source to its API representation with its ID, with the timestamps in UTC.
 func (s Source) ToResponse() SourceResponse {
-	return SourceResponse{
-		SourceID:         s.SourceID,
+	return SourceResponse{SourceID: s.SourceID, SourceDetailsResponse: s.ToDetailsResponse()}
+}
+
+// ToDetailsResponse converts a source to its API representation without its ID, with the timestamps in UTC.
+func (s Source) ToDetailsResponse() SourceDetailsResponse {
+	return SourceDetailsResponse{
 		Name:             s.Name,
 		Description:      s.Description,
 		IconURL:          s.IconURL,
