@@ -38,7 +38,7 @@ func (e *sourceEnv) withTransformations(ids ...string) *fakeTransformations {
 	for _, id := range ids {
 		fake.add(e.org.ID, id, true)
 	}
-	e.svc = NewSourceService(fake, notConfiguredDestinations{})
+	e.svc = NewSourceService(fake)
 	return fake
 }
 
@@ -77,7 +77,7 @@ func TestAddSourceRejectsAnUnknownTransformationAndStoresNothing(t *testing.T) {
 	env.withTransformations(transformA)
 
 	input := source("Booking App")
-	input.TransformationID = ptr(destinationA) // a UUID that is not a transformation of the org
+	input.TransformationID = ptr(unknownTransformation)
 	_, err := env.svc.AddSource(env.ctx, env.org, input)
 	requireClientError(t, err, http.StatusBadRequest, errors2.SourceTransformationInvalid)
 
@@ -146,7 +146,7 @@ func TestUpdateSourceWithABadLinkChangesNothing(t *testing.T) {
 	env.withTransformations(transformA)
 	added := env.add(t, env.org, "Mobile App")
 
-	patch := linkTo(ptr(destinationA))
+	patch := linkTo(ptr(unknownTransformation))
 	patch.Description = ptr("should not be stored")
 	_, err := env.svc.UpdateSource(env.ctx, env.org, added.SourceID, patch)
 	requireClientError(t, err, http.StatusBadRequest, errors2.SourceTransformationInvalid)

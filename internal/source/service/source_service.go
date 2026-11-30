@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -55,18 +54,17 @@ type SourceServiceInterface interface {
 // SourceService is the default implementation.
 type SourceService struct {
 	transformations TransformationLookup
-	destinations    DestinationLookup
 }
 
-// GetSourceService returns a new instance. Transformations and destinations are not available yet, so
-// sources cannot link to them.
+// GetSourceService returns a new instance. Transformations are not available yet, so sources cannot link
+// to one.
 func GetSourceService() SourceServiceInterface {
-	return NewSourceService(notConfiguredTransformations{}, notConfiguredDestinations{})
+	return NewSourceService(notConfiguredTransformations{})
 }
 
-// NewSourceService returns a service that checks source links against the given modules.
-func NewSourceService(transformations TransformationLookup, destinations DestinationLookup) *SourceService {
-	return &SourceService{transformations: transformations, destinations: destinations}
+// NewSourceService returns a service that checks transformation links against the given module.
+func NewSourceService(transformations TransformationLookup) *SourceService {
+	return &SourceService{transformations: transformations}
 }
 
 // now is the clock of the service. The timestamps are truncated to microseconds, the precision every
@@ -88,11 +86,6 @@ func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref, source 
 		return nil, err
 	}
 	source.TransformationID = transformationID
-	destinationIDs, err := validateDestinationLinks(ctx, s.destinations, org.ID, source.DestinationIDs)
-	if err != nil {
-		return nil, err
-	}
-	source.DestinationIDs = sortedIDs(destinationIDs)
 
 	existing, err := store.GetSourceByName(ctx, source.Name, org.ID)
 	if err != nil {
@@ -137,7 +130,7 @@ func (s *SourceService) GetSource(ctx context.Context, org orgModel.Ref, sourceI
 }
 
 // UpdateSource changes the fields the patch sends and returns the updated source. A transformation_id of
-// null unlinks the transformation, and destination_ids replaces the whole list. An empty patch gives a 400.
+// null unlinks the transformation. An empty patch gives a 400.
 // A patch with a bad link changes nothing.
 func (s *SourceService) UpdateSource(ctx context.Context, org orgModel.Ref, sourceID string,
 	patch model.SourcePatch) (*model.Source, error) {
@@ -168,13 +161,6 @@ func (s *SourceService) UpdateSource(ctx context.Context, org orgModel.Ref, sour
 		}
 		source.TransformationID = transformationID
 	}
-	if patch.DestinationIDs.Set {
-		destinationIDs, err := validateDestinationLinks(ctx, s.destinations, org.ID, patch.DestinationIDs.Values)
-		if err != nil {
-			return nil, err
-		}
-		source.DestinationIDs = sortedIDs(destinationIDs)
-	}
 	source.UpdatedAt = now()
 	if err := store.UpdateSource(ctx, *source); err != nil {
 		return nil, err
@@ -185,7 +171,7 @@ func (s *SourceService) UpdateSource(ctx context.Context, org orgModel.Ref, sour
 // EmptyUpdateError is the 400 for a patch that changes nothing.
 func EmptyUpdateError() error {
 	return clientError(errors2.SourceEmptyUpdate, http.StatusBadRequest,
-		"The request body must contain 'description', 'transformation_id' or 'destination_ids'.")
+		"The request body must contain 'description' or 'transformation_id'.")
 }
 
 // DeleteSource removes a source of the org. Deleting a source that does not exist succeeds, so the call is
@@ -199,14 +185,6 @@ func (s *SourceService) DeleteSource(ctx context.Context, org orgModel.Ref, sour
 		return err
 	}
 	return store.DeleteSource(ctx, id, org.ID)
-}
-
-// sortedIDs returns the IDs in ascending order, the order the store reads them back in, so the response of
-// a write matches what a later read returns.
-func sortedIDs(ids []string) []string {
-	out := append([]string{}, ids...)
-	sort.Strings(out)
-	return out
 }
 
 func validateSource(source model.Source) error {

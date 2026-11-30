@@ -123,8 +123,7 @@ func (h *SourceHandler) GetSource(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, source.ToResponse())
 }
 
-// PatchSource handles PATCH /sources/{sourceId}. The description, the transformation and the destinations
-// can change.
+// PatchSource handles PATCH /sources/{sourceId}. The description and the transformation can change.
 func (h *SourceHandler) PatchSource(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if err := security.AuthnAndAuthz(r, "source:update"); err != nil {
@@ -143,7 +142,7 @@ func (h *SourceHandler) PatchSource(w http.ResponseWriter, r *http.Request) {
 		description := utils.HandleDecodeError(err, "source")
 		if strings.HasPrefix(err.Error(), "json: unknown field ") {
 			field := strings.Trim(strings.TrimPrefix(err.Error(), "json: unknown field "), `"`)
-			description = "Only 'description', 'transformation_id' and 'destination_ids' can be updated; '" +
+			description = "Only 'description' and 'transformation_id' can be updated; '" +
 				field + "' is not allowed."
 		}
 		utils.HandleError(w, badRequest(errors2.UpdateSourceBadRequest, description))

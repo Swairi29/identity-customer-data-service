@@ -1,9 +1,9 @@
 -- sources: schema delta for an existing CDS database.
 --
--- Adds the sources, source_destinations and profile_attribute_sources tables of
--- dbscripts/postgres.sql, and nothing else. Purely additive, so it can run against a
--- live database. A database that ran an earlier version of this script gets what it
--- is missing: the transformation_id column and the two newer tables.
+-- Adds the sources and profile_attribute_sources tables of dbscripts/postgres.sql, and
+-- nothing else, so it can run against a live database. A database that ran an earlier
+-- version of this script gets what it is missing (the transformation_id column and the
+-- history table) and loses the source_destinations table, which sources no longer use.
 --
 -- Re-runnable. Every statement is guarded, so applying it twice is a no-op.
 
@@ -28,16 +28,9 @@ CREATE TABLE IF NOT EXISTS sources
 -- The transformation a source is linked to, NULL when none is.
 ALTER TABLE sources ADD COLUMN IF NOT EXISTS transformation_id VARCHAR(36);
 
--- The destinations a source sends its profiles to. Removed with the source.
-CREATE TABLE IF NOT EXISTS source_destinations
-(
-    source_id      VARCHAR(36)  NOT NULL REFERENCES sources (source_id) ON DELETE CASCADE,
-    destination_id VARCHAR(36)  NOT NULL,
-    org_id         VARCHAR(255) NOT NULL,
-    PRIMARY KEY (source_id, destination_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_source_destinations_org_id ON source_destinations (org_id);
+-- Sources no longer link to destinations. Drops the table an earlier version of this
+-- script created, so re-running it cleans a local dev database.
+DROP TABLE IF EXISTS source_destinations;
 
 -- The attribute history of each profile: one row per actual change to an attribute of identity_attributes or
 -- traits, appended and never updated. source_id is NULL for a change made without ?source=, and has no

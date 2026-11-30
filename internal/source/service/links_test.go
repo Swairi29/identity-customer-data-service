@@ -35,8 +35,8 @@ const (
 	linkOrg      = "org-a"
 	otherLinkOrg = "org-b"
 	transformA   = "7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70"
-	destinationA = "c2d9a4e1-6b3f-4a7e-8d5c-1e9f0b2a3c4d"
-	destinationB = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+	// unknownTransformation is a UUID that is not a transformation of any org.
+	unknownTransformation = "c2d9a4e1-6b3f-4a7e-8d5c-1e9f0b2a3c4d"
 )
 
 func ptr(s string) *string { return &s }
@@ -54,7 +54,6 @@ func requireLinkError(t *testing.T, err error, code errors2.ErrorMessage, want s
 func TestGetSourceService_UsesNotConfiguredLinks(t *testing.T) {
 	svc := GetSourceService().(*SourceService)
 	assert.IsType(t, notConfiguredTransformations{}, svc.transformations)
-	assert.IsType(t, notConfiguredDestinations{}, svc.destinations)
 }
 
 func TestValidateTransformationLink(t *testing.T) {
@@ -95,49 +94,6 @@ func TestValidateTransformationLink(t *testing.T) {
 	t.Run("a lookup failure is passed on as a server error", func(t *testing.T) {
 		boom := errors.New("db down")
 		_, err := validateTransformationLink(ctx, &fakeTransformations{err: boom}, linkOrg, ptr(transformA))
-		assert.ErrorIs(t, err, boom)
-	})
-}
-
-func TestValidateDestinationLinks(t *testing.T) {
-	ctx := context.Background()
-	fake := &fakeDestinations{}
-	fake.add(linkOrg, destinationA, destinationB)
-
-	t.Run("no destinations is always valid", func(t *testing.T) {
-		for _, lookup := range []DestinationLookup{fake, notConfiguredDestinations{}} {
-			for _, ids := range [][]string{nil, {}} {
-				got, err := validateDestinationLinks(ctx, lookup, linkOrg, ids)
-				require.NoError(t, err)
-				assert.Equal(t, []string{}, got)
-			}
-		}
-	})
-	t.Run("destinations of the org are returned in order and canonical form", func(t *testing.T) {
-		got, err := validateDestinationLinks(ctx, fake, linkOrg, []string{destinationB, strings.ToUpper(destinationA)})
-		require.NoError(t, err)
-		assert.Equal(t, []string{destinationB, destinationA}, got)
-	})
-	t.Run("not a UUID", func(t *testing.T) {
-		_, err := validateDestinationLinks(ctx, fake, linkOrg, []string{destinationA, "abc123"})
-		requireLinkError(t, err, errors2.SourceDestinationInvalid, "'abc123' in 'destination_ids' is not a valid UUID.")
-	})
-	t.Run("repeated, also in another case", func(t *testing.T) {
-		_, err := validateDestinationLinks(ctx, fake, linkOrg, []string{destinationA, strings.ToUpper(destinationA)})
-		requireLinkError(t, err, errors2.SourceDestinationInvalid, "appears more than once")
-	})
-	t.Run("another org's destinations are named", func(t *testing.T) {
-		_, err := validateDestinationLinks(ctx, fake, otherLinkOrg, []string{destinationA, destinationB})
-		requireLinkError(t, err, errors2.SourceDestinationInvalid,
-			"No destination with ID '"+destinationA+"', '"+destinationB+"' exists")
-	})
-	t.Run("destinations not configured", func(t *testing.T) {
-		_, err := validateDestinationLinks(ctx, notConfiguredDestinations{}, linkOrg, []string{destinationA})
-		requireLinkError(t, err, errors2.SourceDestinationInvalid, "Destinations are not available yet")
-	})
-	t.Run("a lookup failure is passed on as a server error", func(t *testing.T) {
-		boom := errors.New("db down")
-		_, err := validateDestinationLinks(ctx, &fakeDestinations{err: boom}, linkOrg, []string{destinationA})
 		assert.ErrorIs(t, err, boom)
 	})
 }

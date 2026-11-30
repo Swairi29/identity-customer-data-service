@@ -626,10 +626,8 @@ var (
 		Code:    errorPrefix + "18013",
 		Message: "Invalid transformation ID.",
 	}
-	SourceDestinationInvalid = ErrorMessage{
-		Code:    errorPrefix + "18014",
-		Message: "Invalid destination ID.",
-	}
+	// CDS-18011 (a source with no transformation) and CDS-18014 (an invalid destination ID) are retired
+	// and stay reserved: a source may have no transformation, and sources no longer link to destinations.
 	AttributeInvalid = ErrorMessage{
 		Code:    errorPrefix + "18015",
 		Message: "Invalid attribute.",

@@ -129,9 +129,8 @@ func TestAddSourceReturnsTheCreatedSource(t *testing.T) {
 	var body map[string]interface{}
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
 	assert.ElementsMatch(t, []string{"source_id", "name", "description", "icon_url", "transformation_id",
-		"destination_ids", "created_at", "updated_at"}, keys(body),
+		"created_at", "updated_at"}, keys(body),
 		"the body has the fields of the Source schema, and no org_id")
-	assert.Equal(t, []interface{}{}, body["destination_ids"], "no destinations is [], not null")
 
 	sourceID := body["source_id"].(string)
 	_, err := uuid.Parse(sourceID)
@@ -229,7 +228,7 @@ func TestPatchSourceErrors(t *testing.T) {
 		body := fmt.Sprintf(`{"description":"x",%q:"y"}`, field)
 		recorder := env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken, body, created.SourceID)
 		description := requireError(t, recorder, http.StatusBadRequest, errors2.UpdateSourceBadRequest)
-		assert.Equal(t, "Only 'description', 'transformation_id' and 'destination_ids' can be updated; '"+
+		assert.Equal(t, "Only 'description' and 'transformation_id' can be updated; '"+
 			field+"' is not allowed.", description)
 	}
 
@@ -350,44 +349,19 @@ func TestTransformationLinksAreRejectedUntilTransformationsExist(t *testing.T) {
 	requireError(t, recorder, http.StatusBadRequest, errors2.UpdateSourceBadRequest)
 }
 
-func TestDestinationLinksAreRejectedUntilDestinationsExist(t *testing.T) {
+func TestDestinationIDsAreRejected(t *testing.T) {
 	env := newSourceHandlerEnv(t)
 	created := env.addMobileApp(t)
 	id := uuid.New().String()
 
+	// Sources no longer link to destinations, so destination_ids is an unknown field.
 	recorder := env.call(t, env.h.AddSource, http.MethodPost, env.auth.ValidToken,
 		`{"name":"Booking App","icon_url":"https://cdn.example.com/b.png","destination_ids":["`+id+`"]}`, "")
-	description := requireError(t, recorder, http.StatusBadRequest, errors2.SourceDestinationInvalid)
-	assert.Equal(t, "Destinations are not available yet, so 'destination_ids' must be empty or omitted.",
-		description)
+	requireError(t, recorder, http.StatusBadRequest, errors2.AddSourceBadRequest)
 
-	recorder = env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken,
-		`{"destination_ids":["`+id+`"]}`, created.SourceID)
-	requireError(t, recorder, http.StatusBadRequest, errors2.SourceDestinationInvalid)
-}
-
-func TestDestinationIDsWithoutDestinations(t *testing.T) {
-	env := newSourceHandlerEnv(t)
-
-	recorder := env.call(t, env.h.AddSource, http.MethodPost, env.auth.ValidToken,
-		`{"name":"Booking App","icon_url":"https://cdn.example.com/b.png","destination_ids":[]}`, "")
-	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
-	var created model.SourceResponse
-	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &created))
-	assert.Equal(t, []string{}, created.DestinationIDs)
-
-	// [] is a valid patch on its own, and GET returns [].
 	recorder = env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken,
 		`{"destination_ids":[]}`, created.SourceID)
-	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	recorder = env.call(t, env.h.GetAllSources, http.MethodGet, env.auth.ValidToken, "", "")
-	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	assert.Contains(t, recorder.Body.String(), `"destination_ids":[]`)
-
-	// null is not a list, and a wrong type names the field.
-	for _, body := range []string{`{"destination_ids":null}`, `{"destination_ids":"x"}`, `{"destination_ids":[1]}`} {
-		recorder = env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken, body, created.SourceID)
-		description := requireError(t, recorder, http.StatusBadRequest, errors2.UpdateSourceBadRequest)
-		assert.Contains(t, description, "destination_ids", body)
-	}
+	description := requireError(t, recorder, http.StatusBadRequest, errors2.UpdateSourceBadRequest)
+	assert.Equal(t, "Only 'description' and 'transformation_id' can be updated; 'destination_ids' is not allowed.",
+		description)
 }

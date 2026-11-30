@@ -52,34 +52,3 @@ func TestSourcePatchTellsAbsentFromNull(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
-
-func TestSourcePatchDestinationIDs(t *testing.T) {
-	cases := []struct {
-		body   string
-		set    bool
-		values []string
-	}{
-		{`{"description":"x"}`, false, nil},
-		{`{"destination_ids":[]}`, true, []string{}},
-		{`{"destination_ids":["a","b"]}`, true, []string{"a", "b"}},
-	}
-	for _, c := range cases {
-		var patch SourcePatch
-		require.NoError(t, json.Unmarshal([]byte(c.body), &patch), c.body)
-		assert.Equal(t, c.set, patch.DestinationIDs.Set, c.body)
-		assert.Equal(t, c.values, patch.DestinationIDs.Values, c.body)
-		assert.False(t, patch.IsEmpty(), c.body)
-	}
-
-	for _, body := range []string{`{"destination_ids":null}`, `{"destination_ids":"a"}`, `{"destination_ids":[1]}`} {
-		var patch SourcePatch
-		err := json.Unmarshal([]byte(body), &patch)
-		var typeErr *json.UnmarshalTypeError
-		require.ErrorAs(t, err, &typeErr, body)
-		assert.Equal(t, "destination_ids", typeErr.Field, body)
-	}
-}
-
-func TestToResponseNeverReturnsNullDestinations(t *testing.T) {
-	assert.Equal(t, []string{}, Source{}.ToResponse().DestinationIDs)
-}

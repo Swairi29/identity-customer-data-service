@@ -62,12 +62,6 @@ func (guestTransformations) ReverseTransform(_ context.Context, _, _ string, pro
 	return map[string]any{"guest_city": traits["city"]}, nil
 }
 
-type noDestinations struct{}
-
-func (noDestinations) MissingDestinations(_ context.Context, _ string, ids []string) ([]string, error) {
-	return ids, nil
-}
-
 const (
 	activeTransformation   = "7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70"
 	inactiveTransformation = "0f1e2d3c-4b5a-4968-8776-655443322110"
@@ -85,7 +79,7 @@ func newSourceEnv(t *testing.T) *sourceEnv {
 	env := &sourceEnv{profileHandlerEnv: newProfileHandlerEnv(t)}
 	env.org = orgModel.Ref{ID: env.orgID, Handle: env.handle}
 	env.svc = sourceService.NewSourceService(guestTransformations{active: map[string]bool{
-		activeTransformation: true, inactiveTransformation: false}}, noDestinations{})
+		activeTransformation: true, inactiveTransformation: false}})
 	previous := sources
 	sources = func() sourceService.SourceServiceInterface { return env.svc }
 	t.Cleanup(func() { sources = previous })

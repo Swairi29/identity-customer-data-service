@@ -63,39 +63,6 @@ func (f *fakeTransformations) Transform(_ context.Context, _, transformationID s
 	return out, nil
 }
 
-// fakeDestinations is a DestinationLookup for tests: the destination IDs each org has. err, when set, is
-// returned by every call.
-type fakeDestinations struct {
-	byOrg map[string]map[string]bool
-	err   error
-}
-
-func (f *fakeDestinations) add(orgID string, destinationIDs ...string) {
-	if f.byOrg == nil {
-		f.byOrg = map[string]map[string]bool{}
-	}
-	if f.byOrg[orgID] == nil {
-		f.byOrg[orgID] = map[string]bool{}
-	}
-	for _, id := range destinationIDs {
-		f.byOrg[orgID][id] = true
-	}
-}
-
-func (f *fakeDestinations) MissingDestinations(_ context.Context, orgID string, destinationIDs []string) (
-	[]string, error) {
-	if f.err != nil {
-		return nil, f.err
-	}
-	var missing []string
-	for _, id := range destinationIDs {
-		if !f.byOrg[orgID][id] {
-			missing = append(missing, id)
-		}
-	}
-	return missing, nil
-}
-
 // ReverseTransform copies the profile and marks it, so a test can tell it went back through the
 // transformation.
 func (f *fakeTransformations) ReverseTransform(_ context.Context, _, transformationID string,

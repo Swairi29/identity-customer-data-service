@@ -124,17 +124,6 @@ CREATE TABLE IF NOT EXISTS sources
     CONSTRAINT uq_sources_org_id_name UNIQUE (org_id, name)
 );
 
--- The destinations a source sends its profiles to. Removed with the source.
-CREATE TABLE IF NOT EXISTS source_destinations
-(
-    source_id      VARCHAR(36)  NOT NULL REFERENCES sources (source_id) ON DELETE CASCADE,
-    destination_id VARCHAR(36)  NOT NULL,
-    org_id         VARCHAR(255) NOT NULL,
-    PRIMARY KEY (source_id, destination_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_source_destinations_org_id ON source_destinations (org_id);
-
 -- The attribute history of each profile: one row per actual change to an attribute of identity_attributes or
 -- traits, appended and never updated. source_id is NULL for a change made without ?source=, and has no
 -- foreign key, so the history (and the source name it had) outlives a deleted source.

@@ -138,19 +138,6 @@ CREATE TABLE dbo.sources
 );
 END;
 
--- The destinations a source sends its profiles to. Removed with the source.
-IF OBJECT_ID(N'dbo.source_destinations', N'U') IS NULL
-BEGIN
-CREATE TABLE dbo.source_destinations
-(
-    source_id      NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES dbo.sources (source_id) ON DELETE CASCADE,
-    destination_id NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL,
-    org_id         NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
-    CONSTRAINT pk_source_destinations PRIMARY KEY (source_id, destination_id)
-);
-CREATE INDEX idx_source_destinations_org_id ON dbo.source_destinations (org_id);
-END;
-
 -- The attribute history of each profile: one row per actual change to an attribute of identity_attributes or
 -- traits, appended and never updated. source_id is NULL for a change made without ?source=, and has no
 -- foreign key, so the history (and the source name it had) outlives a deleted source.

@@ -142,16 +142,6 @@ BEGIN
         CONSTRAINT uq_sources_org_id_name UNIQUE (org_id, name)
     )~');
 
-    -- The destinations a source sends its profiles to. Removed with the source.
-    ddl(q'~CREATE TABLE source_destinations
-    (
-        source_id      VARCHAR2(36 CHAR) NOT NULL REFERENCES sources (source_id) ON DELETE CASCADE,
-        destination_id VARCHAR2(36 CHAR) NOT NULL,
-        org_id         VARCHAR2(255 CHAR) NOT NULL,
-        CONSTRAINT pk_source_destinations PRIMARY KEY (source_id, destination_id)
-    )~');
-    ddl('CREATE INDEX idx_source_destinations_org_id ON source_destinations (org_id)');
-
     -- The attribute history of each profile: one row per actual change to an attribute of identity_attributes or
     -- traits, appended and never updated. source_id is NULL for a change made without ?source=, and has no
     -- foreign key, so the history (and the source name it had) outlives a deleted source.

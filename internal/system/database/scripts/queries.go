@@ -648,21 +648,8 @@ var UpdateSource = newQuery("CDS-SRC-05",
 var DeleteSource = newQuery("CDS-SRC-06",
 	`DELETE FROM sources WHERE source_id = $1 AND org_id = $2`)
 
-// InsertSourceDestination links a source to a destination.
-var InsertSourceDestination = newQuery("CDS-SRC-07",
-	`INSERT INTO source_destinations (source_id, destination_id, org_id) VALUES ($1, $2, $3)`)
-
-// DeleteSourceDestinations removes every destination link of a source.
-var DeleteSourceDestinations = newQuery("CDS-SRC-08",
-	`DELETE FROM source_destinations WHERE source_id = $1 AND org_id = $2`)
-
-// GetSourceDestinations returns the destinations a source of an org is linked to.
-var GetSourceDestinations = newQuery("CDS-SRC-09",
-	`SELECT destination_id FROM source_destinations WHERE source_id = $1 AND org_id = $2`)
-
-// GetSourceDestinationsByOrg returns every destination link of the sources of an org.
-var GetSourceDestinationsByOrg = newQuery("CDS-SRC-10",
-	`SELECT source_id, destination_id FROM source_destinations WHERE org_id = $1`)
+// CDS-SRC-07 to CDS-SRC-10 are retired: they read and wrote the destination links of a source, which
+// sources no longer have. The numbers are not reused.
 
 // InsertAttributeChange appends one change to the attribute history of a profile.
 var InsertAttributeChange = newQuery("CDS-SRC-11",
