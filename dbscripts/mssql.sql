@@ -156,6 +156,24 @@ CREATE TABLE dbo.source_credentials
 );
 END;
 
+-- What each source may do with each top-level attribute of identity_attributes or traits, through ?source=.
+-- Permissions deny by default: an attribute without a row can be neither read nor written by the source.
+-- can_write needs can_read. A PUT replaces the rows of a source, and deleting the source deletes them.
+IF OBJECT_ID(N'dbo.source_attribute_permissions', N'U') IS NULL
+BEGIN
+CREATE TABLE dbo.source_attribute_permissions
+(
+    source_id      NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL
+        REFERENCES dbo.sources (source_id) ON DELETE CASCADE,
+    org_id         NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    attribute_path NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    can_read       BIT NOT NULL,
+    can_write      BIT NOT NULL,
+    PRIMARY KEY (source_id, attribute_path)
+);
+CREATE INDEX idx_source_attribute_permissions_org_id ON dbo.source_attribute_permissions (org_id);
+END;
+
 -- The attribute history of each profile: one row per actual change to an attribute of identity_attributes or
 -- traits, appended and never updated. source_id is NULL for a change made without ?source=, and has no
 -- foreign key, so the history (and the source name it had) outlives a deleted source.

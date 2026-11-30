@@ -202,6 +202,67 @@ func (h *SourceHandler) RotateSourceKey(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, key.ToResponse())
 }
 
+// GetSourcePermissions handles GET /sources/{sourceId}/permissions. The response is sorted by attribute.
+func (h *SourceHandler) GetSourcePermissions(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if err := security.AuthnAndAuthz(r, "source:view"); err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	org, err := orgService.ResolveOrganization(ctx, utils.ExtractOrgHandleFromPath(r))
+	if err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	permissions, err := provider.NewSourceProvider().GetSourceService().GetPermissions(ctx, org,
+		r.PathValue("sourceId"))
+	if err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, model.ToPermissionsResponse(permissions))
+}
+
+// PutSourcePermissions handles PUT /sources/{sourceId}/permissions. The body replaces every permission of the
+// source; {"attributes": []} removes them all. The response is the stored list, sorted by attribute.
+func (h *SourceHandler) PutSourcePermissions(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if err := security.AuthnAndAuthz(r, "source:update"); err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+
+	var request model.SourcePermissionsRequest
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		description := utils.HandleDecodeError(err, "source permissions")
+		if errors.Is(err, io.EOF) {
+			description = "The request body must be an object with an 'attributes' array."
+		}
+		utils.HandleError(w, badRequest(errors2.SourcePermissionsBadRequest, description))
+		return
+	}
+	permissions, problem := request.ToPermissions()
+	if problem != "" {
+		utils.HandleError(w, badRequest(errors2.SourcePermissionsBadRequest, problem))
+		return
+	}
+
+	org, err := orgService.ResolveOrganization(ctx, utils.ExtractOrgHandleFromPath(r))
+	if err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	stored, err := provider.NewSourceProvider().GetSourceService().ReplacePermissions(ctx, org,
+		r.PathValue("sourceId"), permissions)
+	if err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, model.ToPermissionsResponse(stored))
+}
+
 // DeleteSource handles DELETE /sources/{sourceId}. Deleting a source that does not exist also gives a 204.
 func (h *SourceHandler) DeleteSource(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()

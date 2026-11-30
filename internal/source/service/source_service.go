@@ -47,6 +47,10 @@ type SourceServiceInterface interface {
 	DeleteSource(ctx context.Context, org orgModel.Ref, sourceID string) error
 	RotateSourceKey(ctx context.Context, org orgModel.Ref, sourceID string) (*model.SourceKey, error)
 	VerifySourceKey(ctx context.Context, org orgModel.Ref, source model.Source, key string) error
+	GetPermissions(ctx context.Context, org orgModel.Ref, sourceID string) ([]model.AttributePermission, error)
+	ReplacePermissions(ctx context.Context, org orgModel.Ref, sourceID string,
+		permissions []model.AttributePermission) ([]model.AttributePermission, error)
+	Permissions(ctx context.Context, org orgModel.Ref, sourceID string) (map[string]model.Permission, error)
 	ResolveRequestSource(ctx context.Context, org orgModel.Ref, sourceID string) (*model.Source, error)
 	ToCDSFormat(ctx context.Context, org orgModel.Ref, source model.Source, payload map[string]any) (
 		map[string]any, error)

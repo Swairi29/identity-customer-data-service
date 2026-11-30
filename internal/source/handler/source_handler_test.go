@@ -333,6 +333,8 @@ func TestSourceEndpointsRequireTheScope(t *testing.T) {
 		{"patch", env.h.PatchSource, http.MethodPatch, `{"description":"x"}`, sourceID},
 		{"delete", env.h.DeleteSource, http.MethodDelete, "", sourceID},
 		{"rotate-key", env.h.RotateSourceKey, http.MethodPost, "", sourceID},
+		{"get permissions", env.h.GetSourcePermissions, http.MethodGet, "", sourceID},
+		{"put permissions", env.h.PutSourcePermissions, http.MethodPut, `{"attributes":[]}`, sourceID},
 	}
 	for _, ep := range endpoints {
 		t.Run(ep.name, func(t *testing.T) {

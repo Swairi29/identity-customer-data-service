@@ -191,6 +191,8 @@ func TestEventNamesFollowTheNamingRule(t *testing.T) {
 	assert.Equal(t, "profile.sync", ProfileSync.Name())
 	assert.Equal(t, "source_key.update", SourceKeyRotate.Name())
 	assert.Equal(t, "sourceId", SourceKeyRotate.IDParam, "the record names the source, never the key")
+	assert.Equal(t, "source_permissions.update", SourcePermissionsUpdate.Name())
+	assert.Equal(t, "sourceId", SourcePermissionsUpdate.IDParam)
 }
 
 func TestWrapRecordsFailureWhenHandlerPanics(t *testing.T) {

@@ -31,6 +31,8 @@ info:
     | CDS-15707 | 500 | Transforming the payload of a `?source=` call through the source's transformation failed. |
     | CDS-15708 | 500 | Rotating the API key of the source failed; the old key still works. |
     | CDS-15709 | 500 | Fetching the API key of the source to check `X-Source-Key` failed. |
+    | CDS-15710 | 500 | Fetching the attribute permissions of the source failed. |
+    | CDS-15711 | 500 | Replacing the attribute permissions of the source failed; the old permissions are kept. |
     | CDS-18001 | 400 | The body of `POST /sources` is not valid JSON, has a field of the wrong type, or has a field not in the schema. |
     | CDS-18002 | 400 | `name` is missing, empty after trimming, or longer than 255 characters. |
     | CDS-18003 | 400 | `icon_url` is missing, not an absolute `https` URL, or longer than 2048 characters. |
@@ -46,6 +48,10 @@ info:
     | CDS-18015 | 400 | The `attribute` filter of `GET /profiles/{profileId}/sources/history` is not a tracked attribute. |
     | CDS-18016 | 400 | `type` is missing from `POST /sources`, or is not `WEBHOOK`, `APPLICATION` or `IDENTITY_PROVIDER`. |
     | CDS-18017 | 401 | A profile call with `?source=` has no `X-Source-Key`, a key that is not the current key of that source, or names a source that has no key. |
+    | CDS-18018 | 400 | The body of `PUT /sources/{sourceId}/permissions` is not valid JSON, has no `attributes` array, has a field not in the schema, or has an entry whose `attribute`, `read` or `write` is missing or of the wrong type. |
+    | CDS-18019 | 400 | An `attribute` of the permissions is not `identity_attributes.<name>` or `traits.<name>` for a top-level attribute, or is not in the profile schema of the organization. |
+    | CDS-18020 | 400 | The permissions list the same `attribute` more than once. |
+    | CDS-18021 | 400 | A permission has `write: true` and `read: false`; `write` needs `read`. |
 
     CDS-18011 and CDS-18014 are retired and reserved.
   version: 0.0.1
@@ -1599,6 +1605,10 @@ paths:
         `POST /sources/{sourceId}/rotate-key`: CDS stores only a hash of it, so it cannot be
         read again. Every later response shows only `api_key_hint`.
 
+        A new source has no attribute permissions: through `?source=` it can neither read nor
+        write any attribute of a profile until they are set with
+        `PUT /sources/{sourceId}/permissions`.
+
         <br><b>Scope required:</b> `source:create`
       operationId: addSource
       requestBody:
@@ -1837,9 +1847,9 @@ paths:
       tags: [Sources]
       summary: Delete source
       description: |
-        Deletes the source and its API key, so the key stops working at once. The profiles it
-        wrote are not changed, and their `GET /profiles/{profileId}/sources/history` keeps the
-        source's name.
+        Deletes the source, its API key and its attribute permissions, so the key stops working
+        at once. The profiles it wrote are not changed, and their
+        `GET /profiles/{profileId}/sources/history` keeps the source's name.
 
         The call is idempotent: deleting a source that does not exist also returns a 204. A
         `sourceId` that is not a UUID gives a 400.
@@ -1888,6 +1898,138 @@ paths:
               example:
                 api_key: cds_sk_ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q
                 api_key_hint: cds_sk_…Cg4Q
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /sources/{sourceId}/permissions:
+    parameters:
+      - $ref: '#/components/parameters/SourceId'
+    get:
+      tags: [Sources]
+      summary: Get the attribute permissions of a source
+      description: |
+        The attributes the source may read and write through `?source=` on the profile API,
+        sorted by `attribute`.
+
+        The permissions deny by default: an attribute that is not listed can be neither read
+        nor written by the source. A new source has none, so the response is
+        `{"attributes": []}` until they are set with `PUT`.
+
+        An entry whose attribute was later removed from the profile schema is still listed; it
+        must be left out of the next `PUT`, which checks every entry against the schema.
+
+        A `sourceId` that is not a UUID gives a 400. A child organization can read the
+        permissions of its sources.
+
+        <br><b>Scope required:</b> `source:view`
+      operationId: getSourcePermissions
+      responses:
+        '200':
+          description: The permissions of the source, sorted by `attribute`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourcePermissions'
+              examples:
+                someAttributes:
+                  summary: A source that reads and writes the email, and only reads the phone number
+                  value:
+                    attributes:
+                      - attribute: identity_attributes.phone_number
+                        read: true
+                        write: false
+                      - attribute: traits.email
+                        read: true
+                        write: true
+                none:
+                  summary: A new source, which can neither read nor write any attribute
+                  value:
+                    attributes: []
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    put:
+      tags: [Sources]
+      summary: Replace the attribute permissions of a source
+      description: |
+        Replaces all the permissions of the source with the list sent: an attribute that is
+        not in the list loses its permissions, and `{"attributes": []}` removes them all, so the
+        source can neither read nor write any attribute. The list is stored as a whole or not at
+        all.
+
+        Each entry names one attribute and both permissions:
+        - `read`: the source may see the attribute in the profiles it reads
+        - `write`: the source may add, change or remove the attribute; it needs `read`
+
+        Permissions are set per top-level attribute, as in the attribute history: `traits.address`
+        covers all of its sub-attributes. `application_data` is not covered by permissions.
+
+        The call returns a 400 when:
+        - the body is not a JSON object with an `attributes` array, has a field not in the
+          schema, or an entry is missing `attribute`, `read` or `write`, or has one of the wrong
+          type (CDS-18018)
+        - an `attribute` is not `identity_attributes.<name>` or `traits.<name>` for a top-level
+          attribute, or is not in the profile schema of the organization (CDS-18019)
+        - the same `attribute` is listed more than once (CDS-18020)
+        - an entry has `write: true` and `read: false` (CDS-18021)
+        - the `sourceId` is not a UUID (CDS-18005)
+
+        The response is the stored permissions, sorted by `attribute`. A child organization
+        cannot change permissions.
+
+        <br><b>Scope required:</b> `source:update`
+      operationId: putSourcePermissions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourcePermissions'
+            examples:
+              someAttributes:
+                summary: Read and write the email, only read the phone number
+                value:
+                  attributes:
+                    - attribute: traits.email
+                      read: true
+                      write: true
+                    - attribute: identity_attributes.phone_number
+                      read: true
+                      write: false
+              none:
+                summary: Remove all permissions
+                value:
+                  attributes: []
+      responses:
+        '200':
+          description: Permissions replaced. The body is the stored list, sorted by `attribute`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourcePermissions'
+              example:
+                attributes:
+                  - attribute: identity_attributes.phone_number
+                    read: true
+                    write: false
+                  - attribute: traits.email
+                    read: true
+                    write: true
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2417,6 +2559,11 @@ components:
         key is checked on top of the OAuth token and its scopes, which are still required.
         A missing header, a wrong key, the key of another source, or a source that has no key
         gives a 401 (CDS-18017).
+
+        What the source may read and write is set by its attribute permissions (see
+        `GET /sources/{sourceId}/permissions`). They deny by default: an attribute without an
+        entry can be neither read nor written by the source, so a source with no permissions
+        can do neither for any attribute.
       schema:
         type: string
         format: uuid
@@ -3223,6 +3370,50 @@ components:
         of the key. Absent for a source that has no key yet (one added before keys existed);
         `POST /sources/{sourceId}/rotate-key` gives it one.
       example: cds_sk_…kJSY
+
+    SourcePermissions:
+      type: object
+      additionalProperties: false
+      description: |
+        The attribute permissions of a source: the body and the response of
+        `PUT /sources/{sourceId}/permissions`, and the response of `GET`. An attribute that is
+        not listed can be neither read nor written by the source.
+      required:
+        - attributes
+      properties:
+        attributes:
+          type: array
+          description: One entry per attribute, each attribute at most once. Responses sort them by `attribute`.
+          items:
+            $ref: '#/components/schemas/SourceAttributePermission'
+
+    SourceAttributePermission:
+      type: object
+      additionalProperties: false
+      description: What a source may do with one attribute. `write` needs `read`.
+      required:
+        - attribute
+        - read
+        - write
+      properties:
+        attribute:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: |
+            A top-level attribute of the profile schema of the organization:
+            `identity_attributes.<name>` or `traits.<name>`. A complex attribute such as
+            `traits.address` is one entry and covers its sub-attributes. `application_data` is
+            not covered.
+          example: traits.email
+        read:
+          type: boolean
+          description: The source may see the attribute.
+          example: true
+        write:
+          type: boolean
+          description: The source may add, change or remove the attribute. `true` needs `read` to be `true`.
+          example: true
 
     AttributeSource:
       type: object

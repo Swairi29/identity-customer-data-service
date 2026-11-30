@@ -45,6 +45,7 @@ const (
 	TargetConsentCategory              = "consent_category"
 	TargetSource                       = "source"
 	TargetSourceKey                    = "source_key"
+	TargetSourcePermissions            = "source_permissions"
 	TargetAdminConfig                  = "admin_config"
 	TargetReviewTask                   = "review_task"
 	TargetOrganization                 = "organization"
@@ -128,6 +129,8 @@ var (
 	SourceDelete = Event{TargetType: TargetSource, Action: ActionDelete, IDParam: "sourceId"}
 	// SourceKeyRotate replaces the API key of a source. The record holds the source ID, never the key.
 	SourceKeyRotate = Event{TargetType: TargetSourceKey, Action: ActionUpdate, IDParam: "sourceId"}
+	// SourcePermissionsUpdate replaces the attribute permissions of a source.
+	SourcePermissionsUpdate = Event{TargetType: TargetSourcePermissions, Action: ActionUpdate, IDParam: "sourceId"}
 
 	// Admin configuration.
 	AdminConfigUpdate = Event{TargetType: TargetAdminConfig, Action: ActionUpdate}

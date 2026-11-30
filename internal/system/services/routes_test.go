@@ -153,7 +153,14 @@ func TestSourceRoutes(t *testing.T) {
 		{http.MethodPatch, "/sources/3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90"},
 		{http.MethodDelete, "/sources/3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90"},
 		{http.MethodPost, "/sources/3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90/rotate-key"},
+		{http.MethodGet, "/sources/3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90/permissions"},
+		{http.MethodPut, "/sources/3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90/permissions"},
 	})
+	// Permissions are replaced as a whole; there is no PATCH or DELETE of them.
+	for _, method := range []string{http.MethodPatch, http.MethodDelete, http.MethodPost} {
+		assert.Equal(t, http.StatusMethodNotAllowed, send(router, method,
+			"/sources/3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90/permissions").Code, method)
+	}
 	// Only POST rotates a key.
 	assert.Equal(t, http.StatusMethodNotAllowed, send(router, http.MethodGet,
 		"/sources/3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90/rotate-key").Code)

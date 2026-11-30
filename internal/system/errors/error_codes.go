@@ -585,6 +585,14 @@ var (
 		Code:    errorPrefix + "15709",
 		Message: "Fetching the source key failed.",
 	}
+	FetchSourcePermissions = ErrorMessage{
+		Code:    errorPrefix + "15710",
+		Message: "Fetching the source permissions failed.",
+	}
+	UpdateSourcePermissions = ErrorMessage{
+		Code:    errorPrefix + "15711",
+		Message: "Updating the source permissions failed.",
+	}
 
 	AddSourceBadRequest = ErrorMessage{
 		Code:    errorPrefix + "18001",
@@ -647,5 +655,21 @@ var (
 	SourceKeyInvalid = ErrorMessage{
 		Code:    errorPrefix + "18017",
 		Message: "Invalid source key.",
+	}
+	SourcePermissionsBadRequest = ErrorMessage{
+		Code:    errorPrefix + "18018",
+		Message: "Invalid request payload for source permissions.",
+	}
+	SourcePermissionAttributeInvalid = ErrorMessage{
+		Code:    errorPrefix + "18019",
+		Message: "Invalid permission attribute.",
+	}
+	SourcePermissionAttributeDuplicate = ErrorMessage{
+		Code:    errorPrefix + "18020",
+		Message: "Duplicate permission attribute.",
+	}
+	SourcePermissionWriteWithoutRead = ErrorMessage{
+		Code:    errorPrefix + "18021",
+		Message: "Write permission requires read permission.",
 	}
 )

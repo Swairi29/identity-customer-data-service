@@ -138,6 +138,20 @@ CREATE TABLE IF NOT EXISTS source_credentials
     created_at TIMESTAMP    NOT NULL
 );
 
+-- What each source may do with each top-level attribute of identity_attributes or traits, through ?source=.
+-- Permissions deny by default: an attribute without a row can be neither read nor written by the source.
+-- can_write needs can_read. A PUT replaces the rows of a source, and deleting the source deletes them.
+CREATE TABLE IF NOT EXISTS source_attribute_permissions
+(
+    source_id      VARCHAR(36)  NOT NULL REFERENCES sources (source_id) ON DELETE CASCADE,
+    org_id         VARCHAR(255) NOT NULL,
+    attribute_path VARCHAR(255) NOT NULL,
+    can_read       BOOLEAN      NOT NULL,
+    can_write      BOOLEAN      NOT NULL,
+    PRIMARY KEY (source_id, attribute_path)
+);
+CREATE INDEX IF NOT EXISTS idx_source_attribute_permissions_org_id ON source_attribute_permissions (org_id);
+
 -- The attribute history of each profile: one row per actual change to an attribute of identity_attributes or
 -- traits, appended and never updated. source_id is NULL for a change made without ?source=, and has no
 -- foreign key, so the history (and the source name it had) outlives a deleted source.

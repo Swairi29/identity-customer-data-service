@@ -695,6 +695,21 @@ var DeleteSourceCredential = newQuery("CDS-SRC-15",
 var GetSourceKeyHash = newQuery("CDS-SRC-16",
 	`SELECT key_hash FROM source_credentials WHERE source_id = $1 AND org_id = $2`)
 
+// InsertSourcePermission stores what a source may do with one attribute.
+var InsertSourcePermission = newQuery("CDS-SRC-17",
+	`INSERT INTO source_attribute_permissions (source_id, org_id, attribute_path, can_read, can_write)
+	 VALUES ($1, $2, $3, $4, $5)`)
+
+// DeleteSourcePermissions removes every permission of a source of an org. A replacement runs it before
+// InsertSourcePermission, in one transaction.
+var DeleteSourcePermissions = newQuery("CDS-SRC-18",
+	`DELETE FROM source_attribute_permissions WHERE source_id = $1 AND org_id = $2`)
+
+// GetSourcePermissions returns every permission of a source of an org, sorted by attribute.
+var GetSourcePermissions = newQuery("CDS-SRC-19",
+	`SELECT attribute_path, can_read, can_write FROM source_attribute_permissions
+	 WHERE source_id = $1 AND org_id = $2 ORDER BY attribute_path`)
+
 // InsertCookie stores a new profile cookie.
 var InsertCookie = newQuery("CDS-CKI-01",
 	`INSERT INTO profile_cookies (cookie_id, profile_id, is_active) VALUES ($1, $2, $3)`)
