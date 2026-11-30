@@ -44,6 +44,7 @@ const (
 	TargetUnificationRuleSharingPolicy = "unification_rule_sharing_policy"
 	TargetConsentCategory              = "consent_category"
 	TargetSource                       = "source"
+	TargetSourceKey                    = "source_key"
 	TargetAdminConfig                  = "admin_config"
 	TargetReviewTask                   = "review_task"
 	TargetOrganization                 = "organization"
@@ -125,6 +126,8 @@ var (
 	SourceCreate = Event{TargetType: TargetSource, Action: ActionCreate}
 	SourceUpdate = Event{TargetType: TargetSource, Action: ActionUpdate, IDParam: "sourceId"}
 	SourceDelete = Event{TargetType: TargetSource, Action: ActionDelete, IDParam: "sourceId"}
+	// SourceKeyRotate replaces the API key of a source. The record holds the source ID, never the key.
+	SourceKeyRotate = Event{TargetType: TargetSourceKey, Action: ActionUpdate, IDParam: "sourceId"}
 
 	// Admin configuration.
 	AdminConfigUpdate = Event{TargetType: TargetAdminConfig, Action: ActionUpdate}

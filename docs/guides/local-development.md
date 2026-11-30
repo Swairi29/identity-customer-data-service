@@ -221,6 +221,59 @@ Test 7 creates a user and deletes it again; `--keep-test-user` keeps it.
 
 ---
 
+## Calling the profile API as a source
+
+A profile call can name the app that sends it with `?source=<sourceId>`. Such a
+call needs the OAuth token as usual and, on top of it, the source's API key in
+the `X-Source-Key` header. Calls without `?source=` need no key.
+
+1. Add a source. The response has its `source_id` and its `api_key`. The key is
+   shown only here; CDS keeps only its hash, so copy it now.
+
+   ```sh
+   curl -sk -X POST "https://localhost:8900/t/carbon.super/cds/api/v1/sources" \
+     -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"name":"Mobile App","type":"APPLICATION","icon_url":"https://cdn.example.com/m.png"}'
+   ```
+
+2. Send profile calls with both the query parameter and the header:
+
+   ```sh
+   curl -sk -X POST "https://localhost:8900/t/carbon.super/cds/api/v1/profiles?source=$SOURCE_ID" \
+     -H "Authorization: Bearer $TOKEN" -H "X-Source-Key: $SOURCE_KEY" \
+     -H "Content-Type: application/json" -d '{"traits":{"city":"Colombo"}}'
+   ```
+
+   A missing header, a wrong key, or the key of another source gives a `401`
+   with `CDS-18017`.
+
+3. A lost key cannot be read back. `POST /sources/{sourceId}/rotate-key` (scope
+   `source:update`) returns a new one, and the old one stops working at once.
+   `GET /sources` shows only `api_key_hint`, such as `cds_sk_…kJSY`, to tell
+   which key a source has.
+
+**Postman.** Add `X-Source-Key: {{sourceKey}}` to the headers of the
+`POST /profiles`, `GET /profiles/{profileId}` and `PATCH /profiles/{profileId}`
+requests that use `?source=`, and save the `api_key` of the add-source response
+to `sourceKey`, for example with a test script:
+`pm.environment.set("sourceKey", pm.response.json().api_key)`.
+
+**An existing PostgreSQL database.** `up` applies `dbscripts/postgres.sql` only
+to an empty database. A database created before sources had types and keys
+needs the migrations, which are re-runnable:
+
+```sh
+psql -h localhost -U cds -d cds_db -f dbscripts/migrations/004-sources-postgres.sql
+psql -h localhost -U cds -d cds_db -f dbscripts/migrations/005-source-credentials-postgres.sql
+```
+
+Sources added before keys existed have none: their `?source=` calls get a
+`401` until `rotate-key` gives them one. The inbuilt SQLite database gets the
+new table on the next start, but its existing `sources` table keeps its old
+columns; delete `<work-dir>/cds-home/repository/database/cds.db` to recreate it.
+
+---
+
 ## Troubleshooting
 
 **No Customer Data section in the Console.** The pack predates CDD support in

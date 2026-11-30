@@ -2,8 +2,8 @@
 --
 -- Adds the sources and profile_attribute_sources tables of dbscripts/postgres.sql, and
 -- nothing else, so it can run against a live database. A database that ran an earlier
--- version of this script gets what it is missing (the transformation_id column and the
--- history table) and loses the source_destinations table, which sources no longer use.
+-- version of this script gets what it is missing (the transformation_id and type columns
+-- and the history table) and loses the source_destinations table, which sources no longer use.
 --
 -- Re-runnable. Every statement is guarded, so applying it twice is a no-op.
 
@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS sources
     source_id   VARCHAR(36)   UNIQUE NOT NULL,
     org_id      VARCHAR(255)  NOT NULL,
     name        VARCHAR(255)  NOT NULL,
+    type        VARCHAR(32)   NOT NULL,
     description VARCHAR(1024),
     icon_url    VARCHAR(2048) NOT NULL,
     transformation_id VARCHAR(36),
@@ -27,6 +28,12 @@ CREATE TABLE IF NOT EXISTS sources
 
 -- The transformation a source is linked to, NULL when none is.
 ALTER TABLE sources ADD COLUMN IF NOT EXISTS transformation_id VARCHAR(36);
+
+-- The kind of a source, set when it is added. A database that ran an earlier version of
+-- this script has sources without one: they get APPLICATION. The default only fills those
+-- rows and is dropped again, so a new source must name its type, as on a fresh install.
+ALTER TABLE sources ADD COLUMN IF NOT EXISTS type VARCHAR(32) NOT NULL DEFAULT 'APPLICATION';
+ALTER TABLE sources ALTER COLUMN type DROP DEFAULT;
 
 -- Sources no longer link to destinations. Drops the table an earlier version of this
 -- script created, so re-running it cleans a local dev database.

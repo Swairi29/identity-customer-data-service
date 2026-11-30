@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
@@ -86,11 +87,17 @@ func newSourceEnv(t *testing.T) *sourceEnv {
 	return env
 }
 
-func (e *sourceEnv) addSource(t *testing.T, name string, transformationID *string) *sourceModel.Source {
+// addSource adds a source and remembers its key, so call sends it with ?source=.
+func (e *sourceEnv) addSource(t *testing.T, name string, transformationID *string) *sourceModel.CreatedSource {
 	t.Helper()
 	source, err := e.svc.AddSource(e.ctx, e.org, sourceModel.Source{Name: name,
-		IconURL: "https://cdn.example.com/icon.png", TransformationID: transformationID})
+		Type: sourceModel.SourceTypeApplication, IconURL: "https://cdn.example.com/icon.png",
+		TransformationID: transformationID})
 	require.NoError(t, err)
+	if e.sourceKeys == nil {
+		e.sourceKeys = map[string]string{}
+	}
+	e.sourceKeys[source.SourceID] = source.APIKey
 	return source
 }
 
@@ -151,7 +158,7 @@ func TestCreateProfileWithAnUnregisteredSource(t *testing.T) {
 	otherHandle := env.handle + "-other"
 	other := setup.TestOrg(t, otherHandle)
 	theirs, err := env.svc.AddSource(env.ctx, other, sourceModel.Source{Name: "Their App",
-		IconURL: "https://cdn.example.com/icon.png"})
+		Type: sourceModel.SourceTypeApplication, IconURL: "https://cdn.example.com/icon.png"})
 	require.NoError(t, err)
 	recorder := env.call(t, env.h.InitProfile, http.MethodPost, env.auth.ValidToken, "?source="+theirs.SourceID,
 		`{"traits":{"city":"Colombo"}}`, nil)
@@ -266,4 +273,105 @@ func TestSourceWithAnInactiveTransformationIsRefused(t *testing.T) {
 		requireErrorCode(t, recorder, recorder.Body.Bytes(), http.StatusBadRequest,
 			errors2.SourceTransformationInactive)
 	}
+}
+
+// callWithKey sends a request with ?source= and the given X-Source-Key, or none when key is "".
+func (e *sourceEnv) callWithKey(t *testing.T, handler http.HandlerFunc, method, query, body, key string,
+	pathValues map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := e.request(method, e.auth.ValidToken, query, body, pathValues)
+	if key != "" {
+		request.Header.Set(sourceModel.SourceKeyHeader, key)
+	}
+	return serve(handler, request)
+}
+
+func TestEveryCallWithASourceNeedsItsKey(t *testing.T) {
+	env := newSourceEnv(t)
+	booking := env.addSource(t, "Booking App", nil)
+	other := env.addSource(t, "Web App", nil)
+	created := env.createProfile(t, "Colombo")
+	env.markConsoleSystemApp(t)
+	length := env.historyLength(t, created.ProfileID)
+
+	calls := []struct {
+		name    string
+		handler http.HandlerFunc
+		method  string
+		query   string
+		body    string
+		path    map[string]string
+	}{
+		{"POST /profiles", env.h.InitProfile, http.MethodPost, "?source=" + booking.SourceID,
+			`{"traits":{"city":"Kandy"}}`, nil},
+		{"GET /profiles/{id}", env.h.GetProfile, http.MethodGet, "/" + created.ProfileID + "?source=" +
+			booking.SourceID, "", profileIDOf(created.ProfileID)},
+		{"PATCH /profiles/{id}", env.h.PatchProfile, http.MethodPatch, "/" + created.ProfileID + "?source=" +
+			booking.SourceID, `{"traits":{"city":"Kandy"}}`, profileIDOf(created.ProfileID)},
+	}
+	for _, call := range calls {
+		t.Run(call.name, func(t *testing.T) {
+			recorder := env.callWithKey(t, call.handler, call.method, call.query, call.body, "", call.path)
+			description := requireErrorCode(t, recorder, recorder.Body.Bytes(), http.StatusUnauthorized,
+				errors2.SourceKeyInvalid)
+			assert.Equal(t, "The 'X-Source-Key' header is required with ?source=.", description)
+
+			for name, key := range map[string]string{
+				"a wrong key":                 booking.APIKey[:len(booking.APIKey)-2] + "xx",
+				"the key of another source":   other.APIKey,
+				"the hint instead of the key": booking.KeyHint,
+			} {
+				recorder := env.callWithKey(t, call.handler, call.method, call.query, call.body, key, call.path)
+				description := requireErrorCode(t, recorder, recorder.Body.Bytes(), http.StatusUnauthorized,
+					errors2.SourceKeyInvalid)
+				assert.NotContains(t, recorder.Body.String(), key, name+": the response does not repeat it")
+				assert.Contains(t, description, "is not the key of source '"+booking.SourceID+"'", name)
+			}
+
+			// The OAuth token is still required: a valid key without one is refused.
+			request := env.request(call.method, "", call.query, call.body, call.path)
+			request.Header.Set(sourceModel.SourceKeyHeader, booking.APIKey)
+			assert.Equal(t, http.StatusUnauthorized, serve(call.handler, request).Code)
+
+			recorder = env.callWithKey(t, call.handler, call.method, call.query, call.body, booking.APIKey,
+				call.path)
+			assert.Less(t, recorder.Code, 300, "the right key is accepted: %s", recorder.Body.String())
+		})
+	}
+	assert.Equal(t, 2, env.profileCount(t), "only the accepted POST stored a profile")
+	assert.Equal(t, length+1, env.historyLength(t, created.ProfileID), "only the accepted PATCH changed it")
+}
+
+func TestACallWithoutASourceNeedsNoKey(t *testing.T) {
+	env := newSourceEnv(t)
+	env.addSource(t, "Booking App", nil)
+
+	recorder := env.callWithKey(t, env.h.InitProfile, http.MethodPost, "", `{"traits":{"city":"Kandy"}}`, "", nil)
+	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
+
+	// A stray X-Source-Key on a call without ?source= is ignored.
+	recorder = env.callWithKey(t, env.h.InitProfile, http.MethodPost, "", `{"traits":{"city":"Galle"}}`,
+		"cds_sk_wrong", nil)
+	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
+}
+
+func TestARotatedOrMissingKeyIsRefused(t *testing.T) {
+	env := newSourceEnv(t)
+	booking := env.addSource(t, "Booking App", nil)
+
+	key, err := env.svc.RotateSourceKey(env.ctx, env.org, booking.SourceID)
+	require.NoError(t, err)
+	recorder := env.callWithKey(t, env.h.InitProfile, http.MethodPost, "?source="+booking.SourceID,
+		`{"traits":{"city":"Kandy"}}`, booking.APIKey, nil)
+	requireErrorCode(t, recorder, recorder.Body.Bytes(), http.StatusUnauthorized, errors2.SourceKeyInvalid)
+	recorder = env.callWithKey(t, env.h.InitProfile, http.MethodPost, "?source="+booking.SourceID,
+		`{"traits":{"city":"Kandy"}}`, key.APIKey, nil)
+	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
+
+	// A source from before keys existed has none, and is refused until its key is rotated.
+	_, err = env.db.Exec(`DELETE FROM source_credentials WHERE source_id = ?`, booking.SourceID)
+	require.NoError(t, err)
+	recorder = env.callWithKey(t, env.h.InitProfile, http.MethodPost, "?source="+booking.SourceID,
+		`{"traits":{"city":"Kandy"}}`, key.APIKey, nil)
+	requireErrorCode(t, recorder, recorder.Body.Bytes(), http.StatusUnauthorized, errors2.SourceKeyInvalid)
 }

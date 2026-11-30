@@ -32,7 +32,47 @@ const (
 	MaxNameLength        = 255
 	MaxDescriptionLength = 1024
 	MaxIconURLLength     = 2048
+	// MaxTypeLength is the size of the type column and the maxLength of SourceType. Every SourceType fits.
+	MaxTypeLength = 32
 )
+
+// The API key of a source. APIKeyLength is the minLength and maxLength of SourceApiKey; MaxKeyHintLength is
+// the maxLength of SourceApiKeyHint and the size of source_credentials.key_hint; KeyHashLength is the size of
+// source_credentials.key_hash, a SHA-256 in hex. Change them with the contract and every schema.
+const (
+	// SourceKeyHeader is the header a profile call with ?source= sends the key of the source in.
+	SourceKeyHeader = "X-Source-Key"
+	// APIKeyPrefix starts every key.
+	APIKeyPrefix = "cds_sk_"
+	// APIKeyLength is the prefix and 32 random bytes in unpadded base64url (43 characters).
+	APIKeyLength     = 50
+	MaxKeyHintLength = 16
+	KeyHashLength    = 64
+)
+
+// SourceType is the kind of a source, from the source template chosen in the console. It is set when the
+// source is added and cannot change.
+type SourceType string
+
+// The source types. They match the enum of SourceType in api/customer-data-service.yaml.
+const (
+	SourceTypeWebhook          SourceType = "WEBHOOK"
+	SourceTypeApplication      SourceType = "APPLICATION"
+	SourceTypeIdentityProvider SourceType = "IDENTITY_PROVIDER"
+)
+
+// SourceTypes are the valid source types, in the order the contract lists them.
+var SourceTypes = []SourceType{SourceTypeWebhook, SourceTypeApplication, SourceTypeIdentityProvider}
+
+// IsValid reports whether the type is one of SourceTypes. The match is exact: "webhook" is not valid.
+func (t SourceType) IsValid() bool {
+	for _, valid := range SourceTypes {
+		if t == valid {
+			return true
+		}
+	}
+	return false
+}
 
 // Source is a data source an organization registered.
 type Source struct {
@@ -40,19 +80,67 @@ type Source struct {
 	SourceID    string
 	OrgID       string
 	Name        string
+	Type        SourceType
 	Description string
 	IconURL     string
 	// TransformationID is the linked transformation, nil when none is linked.
 	TransformationID *string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// KeyHint identifies the API key of the source without revealing it, "" for a source that has no key.
+	KeyHint   string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// SourceKey is a newly generated API key of a source with its hint. The key exists only in the response that
+// returns it; CDS stores its hash. String leaves the key out, so formatting a SourceKey never shows it.
+type SourceKey struct {
+	APIKey string
+	Hint   string
+}
+
+// String returns the hint only.
+func (k SourceKey) String() string {
+	return "SourceKey{Hint:" + k.Hint + "}"
+}
+
+// ToResponse converts the key to the response of POST /sources/{sourceId}/rotate-key.
+func (k SourceKey) ToResponse() SourceKeyResponse {
+	return SourceKeyResponse{APIKey: k.APIKey, APIKeyHint: k.Hint}
+}
+
+// CreatedSource is a source AddSource just stored, with its API key, which is returned once and never stored.
+// String leaves the key out, so formatting a CreatedSource never shows it.
+type CreatedSource struct {
+	Source
+	APIKey string
+}
+
+// String returns the ID and the key hint of the source only.
+func (c CreatedSource) String() string {
+	return "CreatedSource{SourceID:" + c.SourceID + " KeyHint:" + c.KeyHint + "}"
+}
+
+// ToCreatedResponse converts the source to the response of POST /sources: the source with its ID and key.
+func (c CreatedSource) ToCreatedResponse() SourceCreatedResponse {
+	return SourceCreatedResponse{SourceResponse: c.ToResponse(), APIKey: c.APIKey}
+}
+
+// SourceCredential is the stored API key of a source: its hash and hint, never the key.
+type SourceCredential struct {
+	SourceID  string
+	OrgID     string
+	KeyHash   string
+	KeyHint   string
+	CreatedAt time.Time
 }
 
 // SourceRequest is the body of POST /sources.
 type SourceRequest struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	IconURL     string `json:"icon_url"`
+	Name string `json:"name"`
+	// Type is required; omitted, it is "" and the service rejects it.
+	Type        SourceType `json:"type"`
+	Description string     `json:"description"`
+	IconURL     string     `json:"icon_url"`
 	// TransformationID is optional: omitted, no transformation is linked. An explicit null is tolerated and
 	// means the same, though the contract does not advertise it.
 	TransformationID *string `json:"transformation_id"`
@@ -71,10 +159,22 @@ type SourcePatch struct {
 // timestamps.
 var ImmutableFields = []string{"source_id", "created_at", "updated_at"}
 
-// IsImmutableField reports whether the field is one a patch cannot change.
+// CreateOnlyFields are the fields the caller sets when adding a source and a patch cannot change.
+var CreateOnlyFields = []string{"type"}
+
+// IsImmutableField reports whether the field is one CDS sets, which a patch cannot change.
 func IsImmutableField(field string) bool {
-	for _, immutable := range ImmutableFields {
-		if field == immutable {
+	return contains(ImmutableFields, field)
+}
+
+// IsCreateOnlyField reports whether the field is set when the source is added and cannot change after.
+func IsCreateOnlyField(field string) bool {
+	return contains(CreateOnlyFields, field)
+}
+
+func contains(fields []string, field string) bool {
+	for _, f := range fields {
+		if f == field {
 			return true
 		}
 	}
@@ -125,13 +225,16 @@ func (o *OptionalString) UnmarshalJSON(data []byte) error {
 // SourceDetailsResponse is a source without its ID: the response of the calls that already name the source
 // in the path (GET and PATCH /sources/{sourceId}). org_id is internal and never returned.
 type SourceDetailsResponse struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	IconURL     string `json:"icon_url"`
+	Name        string     `json:"name"`
+	Type        SourceType `json:"type"`
+	Description string     `json:"description"`
+	IconURL     string     `json:"icon_url"`
 	// TransformationID is left out of the JSON when no transformation is linked; it is never null.
-	TransformationID *string   `json:"transformation_id,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	TransformationID *string `json:"transformation_id,omitempty"`
+	// APIKeyHint is left out for a source that has no key; it is never null. The key itself is never here.
+	APIKeyHint string    `json:"api_key_hint,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 // SourceResponse is a source with its ID: the response of POST /sources, where the caller learns the new
@@ -141,11 +244,25 @@ type SourceResponse struct {
 	SourceDetailsResponse
 }
 
+// SourceCreatedResponse is the response of POST /sources: the source with its ID and its API key, the only
+// response but the rotation's that carries the key.
+type SourceCreatedResponse struct {
+	SourceResponse
+	APIKey string `json:"api_key"`
+}
+
+// SourceKeyResponse is the response of POST /sources/{sourceId}/rotate-key.
+type SourceKeyResponse struct {
+	APIKey     string `json:"api_key"`
+	APIKeyHint string `json:"api_key_hint"`
+}
+
 // ToSource converts a request into a source of the given org. The server-set fields are left empty.
 func (r SourceRequest) ToSource(orgID string) Source {
 	return Source{
 		OrgID:       orgID,
 		Name:        r.Name,
+		Type:        r.Type,
 		Description: r.Description,
 		IconURL:     r.IconURL,
 		// The service checks the transformation and stores it in canonical form.
@@ -162,9 +279,11 @@ func (s Source) ToResponse() SourceResponse {
 func (s Source) ToDetailsResponse() SourceDetailsResponse {
 	return SourceDetailsResponse{
 		Name:             s.Name,
+		Type:             s.Type,
 		Description:      s.Description,
 		IconURL:          s.IconURL,
 		TransformationID: s.TransformationID,
+		APIKeyHint:       s.KeyHint,
 		CreatedAt:        s.CreatedAt.UTC(),
 		UpdatedAt:        s.UpdatedAt.UTC(),
 	}

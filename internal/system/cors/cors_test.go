@@ -289,3 +289,15 @@ func TestOriginMatchIsCaseInsensitiveOnSchemeAndHost(t *testing.T) {
 		t.Fatalf("Access-Control-Allow-Origin = %q, want the request origin", got)
 	}
 }
+
+// Without Access-Control-Request-Headers, the allowed headers include X-Source-Key, which the profile
+// calls with ?source= send.
+func TestDefaultAllowedHeadersIncludeTheSourceKey(t *testing.T) {
+	lookup := func(_ context.Context, _ Org) ([]string, error) { return []string{appOrigin}, nil }
+	h, _ := newTestHandler(lookup, nil)
+
+	w := doRequest(h, "/t/acme/cds/api/v1/profiles", appOrigin)
+	if got := w.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type, Authorization, X-Source-Key" {
+		t.Errorf("Access-Control-Allow-Headers = %q, want X-Source-Key among the defaults", got)
+	}
+}

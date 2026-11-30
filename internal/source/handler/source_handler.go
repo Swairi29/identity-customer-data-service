@@ -76,7 +76,9 @@ func (h *SourceHandler) AddSource(w http.ResponseWriter, r *http.Request) {
 
 	audit.SetTargetID(ctx, source.SourceID)
 	w.Header().Set("Location", sourceLocation(ctx, org.Handle, source.SourceID))
-	writeJSON(w, http.StatusCreated, source.ToResponse())
+	// The body carries the API key, so no cache may keep it.
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, source.ToCreatedResponse())
 }
 
 // GetAllSources handles GET /sources.
@@ -125,7 +127,7 @@ func (h *SourceHandler) GetSource(w http.ResponseWriter, r *http.Request) {
 }
 
 // PatchSource handles PATCH /sources/{sourceId}. The name, description, icon URL and transformation can
-// change; source_id, created_at, updated_at and any other field are rejected.
+// change; source_id, type, created_at, updated_at and any other field are rejected.
 func (h *SourceHandler) PatchSource(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if err := security.AuthnAndAuthz(r, "source:update"); err != nil {
@@ -146,6 +148,8 @@ func (h *SourceHandler) PatchSource(w http.ResponseWriter, r *http.Request) {
 			field := strings.Trim(strings.TrimPrefix(err.Error(), "json: unknown field "), `"`)
 			if model.IsImmutableField(field) {
 				description = "'" + field + "' cannot be changed; it is set by CDS."
+			} else if model.IsCreateOnlyField(field) {
+				description = "'" + field + "' cannot be changed after the source is added."
 			} else {
 				description = "Only 'name', 'description', 'icon_url' and 'transformation_id' can be updated; '" +
 					field + "' is not allowed."
@@ -172,6 +176,30 @@ func (h *SourceHandler) PatchSource(w http.ResponseWriter, r *http.Request) {
 	}
 	// The caller gave the ID in the path, so the response does not repeat it.
 	writeJSON(w, http.StatusOK, source.ToDetailsResponse())
+}
+
+// RotateSourceKey handles POST /sources/{sourceId}/rotate-key. It takes no body, and returns the new API key
+// and its hint; the old key stops working at once.
+func (h *SourceHandler) RotateSourceKey(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if err := security.AuthnAndAuthz(r, "source:update"); err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	org, err := orgService.ResolveOrganization(ctx, utils.ExtractOrgHandleFromPath(r))
+	if err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	key, err := provider.NewSourceProvider().GetSourceService().RotateSourceKey(ctx, org,
+		r.PathValue("sourceId"))
+	if err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	// The body carries the API key, so no cache may keep it.
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, key.ToResponse())
 }
 
 // DeleteSource handles DELETE /sources/{sourceId}. Deleting a source that does not exist also gives a 204.

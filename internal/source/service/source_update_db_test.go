@@ -154,7 +154,7 @@ func TestTheNameConstraintIsReportedAsErrNameTaken(t *testing.T) {
 	taken := env.add(t, env.org, "Salesforce CRM")
 	added := env.add(t, env.org, "Mobile App")
 
-	renamed := *added
+	renamed := added.Source
 	renamed.Name = taken.Name
 	assert.ErrorIs(t, store.UpdateSource(env.ctx, renamed), store.ErrNameTaken)
 
@@ -163,7 +163,13 @@ func TestTheNameConstraintIsReportedAsErrNameTaken(t *testing.T) {
 	duplicate.OrgID = env.org.ID
 	duplicate.CreatedAt = now()
 	duplicate.UpdatedAt = duplicate.CreatedAt
-	assert.ErrorIs(t, store.AddSource(env.ctx, duplicate), store.ErrNameTaken)
+	_, credential, err := newAPIKey(duplicate.SourceID, env.org.ID)
+	require.NoError(t, err)
+	assert.ErrorIs(t, store.AddSource(env.ctx, duplicate, credential), store.ErrNameTaken)
+	var keys int
+	require.NoError(t, env.db.QueryRow(`SELECT COUNT(*) FROM source_credentials WHERE source_id = ?`,
+		duplicate.SourceID).Scan(&keys))
+	assert.Zero(t, keys, "the refused source's key is rolled back with it")
 
 	stored, err := env.svc.GetSource(env.ctx, env.org, added.SourceID)
 	require.NoError(t, err)

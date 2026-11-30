@@ -189,6 +189,8 @@ func TestDisabledAuditWritesNothing(t *testing.T) {
 func TestEventNamesFollowTheNamingRule(t *testing.T) {
 	assert.Equal(t, "profile_consent.update", ProfileConsentUpdate.Name())
 	assert.Equal(t, "profile.sync", ProfileSync.Name())
+	assert.Equal(t, "source_key.update", SourceKeyRotate.Name())
+	assert.Equal(t, "sourceId", SourceKeyRotate.IDParam, "the record names the source, never the key")
 }
 
 func TestWrapRecordsFailureWhenHandlerPanics(t *testing.T) {

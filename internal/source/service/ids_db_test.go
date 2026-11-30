@@ -102,6 +102,7 @@ func TestTheLimitsCountCharacters(t *testing.T) {
 	const iconPrefix = "https://cdn.example.com/"
 	input := model.Source{
 		Name:        strings.Repeat("é", model.MaxNameLength),
+		Type:        model.SourceTypeIdentityProvider,
 		Description: strings.Repeat("説", model.MaxDescriptionLength),
 		IconURL:     iconPrefix + strings.Repeat("é", model.MaxIconURLLength-len(iconPrefix)),
 	}

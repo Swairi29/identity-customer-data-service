@@ -134,12 +134,26 @@ BEGIN
         source_id   VARCHAR2(36 CHAR) NOT NULL UNIQUE,
         org_id      VARCHAR2(255 CHAR) NOT NULL,
         name        VARCHAR2(255 CHAR) NOT NULL,
+        type        VARCHAR2(32 CHAR) NOT NULL,
         description VARCHAR2(1024 CHAR),
         icon_url    VARCHAR2(2048 CHAR) NOT NULL,
         transformation_id VARCHAR2(36 CHAR),
         created_at  TIMESTAMP(6) WITH TIME ZONE DEFAULT FROM_TZ(SYS_EXTRACT_UTC(SYSTIMESTAMP), 'UTC') NOT NULL,
         updated_at  TIMESTAMP(6) WITH TIME ZONE DEFAULT FROM_TZ(SYS_EXTRACT_UTC(SYSTIMESTAMP), 'UTC') NOT NULL,
         CONSTRAINT uq_sources_org_id_name UNIQUE (org_id, name)
+    )~');
+
+    -- The API key of each source, at most one row per source. key_hash is the SHA-256 of the key in
+    -- hex; the key itself is never stored. key_hint is "cds_sk_", an ellipsis (U+2026) and the last
+    -- 4 characters of the key, for display. Rotating the key replaces the row, and deleting the
+    -- source deletes it.
+    ddl(q'~CREATE TABLE source_credentials
+    (
+        source_id  VARCHAR2(36 CHAR) PRIMARY KEY REFERENCES sources (source_id) ON DELETE CASCADE,
+        org_id     VARCHAR2(255 CHAR) NOT NULL,
+        key_hash   VARCHAR2(64 CHAR) NOT NULL,
+        key_hint   VARCHAR2(16 CHAR) NOT NULL,
+        created_at TIMESTAMP(6) WITH TIME ZONE NOT NULL
     )~');
 
     -- The attribute history of each profile: one row per actual change to an attribute of identity_attributes or

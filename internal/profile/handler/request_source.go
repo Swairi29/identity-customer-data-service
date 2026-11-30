@@ -34,21 +34,31 @@ import (
 )
 
 // A profile request can name the app that sends it with ?source=<sourceId>. Without it, the request works
-// exactly as before. With it, the source must be registered, and a source linked to a transformation sends
-// its own format, which goes through the transformation.
+// exactly as before. With it, the source must be registered, the request must send the source's API key in
+// X-Source-Key, and a source linked to a transformation sends its own format, which goes through the
+// transformation.
 
 // sources returns the source service. Tests replace it to link transformations.
 var sources = func() sourceService.SourceServiceInterface {
 	return sourceProvider.NewSourceProvider().GetSourceService()
 }
 
-// requestSource returns the source the request names with ?source=, or nil when it names none.
+// requestSource returns the source the request names with ?source=, or nil when it names none. A request
+// with ?source= must send the key of that source in X-Source-Key, else it gets a 401. The key is checked on
+// top of the OAuth token, which the handler has already checked.
 func requestSource(ctx context.Context, r *http.Request, org orgModel.Ref) (*sourceModel.Source, error) {
 	values, ok := r.URL.Query()["source"]
 	if !ok {
 		return nil, nil
 	}
-	return sources().ResolveRequestSource(ctx, org, values[0])
+	source, err := sources().ResolveRequestSource(ctx, org, values[0])
+	if err != nil {
+		return nil, err
+	}
+	if err := sources().VerifySourceKey(ctx, org, *source, r.Header.Get(sourceModel.SourceKeyHeader)); err != nil {
+		return nil, err
+	}
+	return source, nil
 }
 
 // writeContext returns the context for the profile writes of a request: it carries the request's source,

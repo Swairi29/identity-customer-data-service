@@ -152,7 +152,11 @@ func TestSourceRoutes(t *testing.T) {
 		{http.MethodGet, "/sources/3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90"},
 		{http.MethodPatch, "/sources/3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90"},
 		{http.MethodDelete, "/sources/3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90"},
+		{http.MethodPost, "/sources/3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90/rotate-key"},
 	})
+	// Only POST rotates a key.
+	assert.Equal(t, http.StatusMethodNotAllowed, send(router, http.MethodGet,
+		"/sources/3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90/rotate-key").Code)
 	// A delete needs the ID of the source; DELETE /sources is not routed.
 	assert.Equal(t, http.StatusMethodNotAllowed, send(router, http.MethodDelete, "/sources").Code)
 	assert.Equal(t, http.StatusMethodNotAllowed, send(router, http.MethodPut,

@@ -97,12 +97,13 @@ func describe(description string) model.SourcePatch {
 func source(name string) model.Source {
 	return model.Source{
 		Name:        name,
+		Type:        model.SourceTypeApplication,
 		Description: "Events from the iOS and Android apps",
 		IconURL:     "https://cdn.example.com/icons/mobile.png",
 	}
 }
 
-func (e *sourceEnv) add(t *testing.T, org orgModel.Ref, name string) *model.Source {
+func (e *sourceEnv) add(t *testing.T, org orgModel.Ref, name string) *model.CreatedSource {
 	t.Helper()
 	added, err := e.svc.AddSource(e.ctx, org, source(name))
 	require.NoError(t, err)
@@ -204,6 +205,7 @@ func TestAddSourceAcceptsTheLimits(t *testing.T) {
 	const iconPrefix = "https://cdn.example.com/"
 	input := model.Source{
 		Name:        strings.Repeat("n", model.MaxNameLength),
+		Type:        model.SourceTypeIdentityProvider,
 		Description: strings.Repeat("d", model.MaxDescriptionLength),
 		IconURL:     iconPrefix + strings.Repeat("a", model.MaxIconURLLength-len(iconPrefix)),
 	}

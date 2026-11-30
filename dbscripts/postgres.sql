@@ -117,12 +117,26 @@ CREATE TABLE sources
     source_id   VARCHAR(36)   UNIQUE NOT NULL,
     org_id      VARCHAR(255)  NOT NULL,
     name        VARCHAR(255)  NOT NULL,
+    type        VARCHAR(32)   NOT NULL,
     description VARCHAR(1024),
     icon_url    VARCHAR(2048) NOT NULL,
     transformation_id VARCHAR(36),
     created_at  TIMESTAMPTZ   NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ   NOT NULL DEFAULT now(),
     CONSTRAINT uq_sources_org_id_name UNIQUE (org_id, name)
+);
+
+-- The API key of each source, at most one row per source. key_hash is the SHA-256 of the key in
+-- hex; the key itself is never stored. key_hint is "cds_sk_", an ellipsis (U+2026) and the last
+-- 4 characters of the key, for display. Rotating the key replaces the row, and deleting the
+-- source deletes it.
+CREATE TABLE source_credentials
+(
+    source_id  VARCHAR(36)  PRIMARY KEY REFERENCES sources (source_id) ON DELETE CASCADE,
+    org_id     VARCHAR(255) NOT NULL,
+    key_hash   VARCHAR(64)  NOT NULL,
+    key_hint   VARCHAR(16)  NOT NULL,
+    created_at TIMESTAMPTZ  NOT NULL
 );
 
 -- The attribute history of each profile: one row per actual change to an attribute of identity_attributes or

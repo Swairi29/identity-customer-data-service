@@ -577,6 +577,14 @@ var (
 		Code:    errorPrefix + "15707",
 		Message: "Transforming the source payload failed.",
 	}
+	RotateSourceKey = ErrorMessage{
+		Code:    errorPrefix + "15708",
+		Message: "Rotating the source key failed.",
+	}
+	FetchSourceKey = ErrorMessage{
+		Code:    errorPrefix + "15709",
+		Message: "Fetching the source key failed.",
+	}
 
 	AddSourceBadRequest = ErrorMessage{
 		Code:    errorPrefix + "18001",
@@ -631,5 +639,13 @@ var (
 	AttributeInvalid = ErrorMessage{
 		Code:    errorPrefix + "18015",
 		Message: "Invalid attribute.",
+	}
+	SourceTypeInvalid = ErrorMessage{
+		Code:    errorPrefix + "18016",
+		Message: "Invalid source type.",
+	}
+	SourceKeyInvalid = ErrorMessage{
+		Code:    errorPrefix + "18017",
+		Message: "Invalid source key.",
 	}
 )

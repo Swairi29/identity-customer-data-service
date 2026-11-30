@@ -29,6 +29,8 @@ info:
     | CDS-15705 | 500 | Recording the attribute history of a profile write failed; the write is not applied. |
     | CDS-15706 | 500 | Fetching the attribute history failed (`GET /profiles/{profileId}/sources` and `/sources/history`). |
     | CDS-15707 | 500 | Transforming the payload of a `?source=` call through the source's transformation failed. |
+    | CDS-15708 | 500 | Rotating the API key of the source failed; the old key still works. |
+    | CDS-15709 | 500 | Fetching the API key of the source to check `X-Source-Key` failed. |
     | CDS-18001 | 400 | The body of `POST /sources` is not valid JSON, has a field of the wrong type, or has a field not in the schema. |
     | CDS-18002 | 400 | `name` is missing, empty after trimming, or longer than 255 characters. |
     | CDS-18003 | 400 | `icon_url` is missing, not an absolute `https` URL, or longer than 2048 characters. |
@@ -43,6 +45,7 @@ info:
     | CDS-18013 | 400 | `transformation_id` is not a UUID, or not a transformation of the organization. |
     | CDS-18015 | 400 | The `attribute` filter of `GET /profiles/{profileId}/sources/history` is not a tracked attribute. |
     | CDS-18016 | 400 | `type` is missing from `POST /sources`, or is not `WEBHOOK`, `APPLICATION` or `IDENTITY_PROVIDER`. |
+    | CDS-18017 | 401 | A profile call with `?source=` has no `X-Source-Key`, a key that is not the current key of that source, or names a source that has no key. |
 
     CDS-18011 and CDS-18014 are retired and reserved.
   version: 0.0.1
@@ -213,12 +216,16 @@ paths:
         - a transformation linked: the body is in the source's own format and CDS runs it
           through the transformation before storing it
 
+        A call with `?source=` must also send the source's API key in `X-Source-Key`; see the
+        `401`.
+
         The 200 for an existing `cds_profile` cookie writes nothing, so it adds no history.
 
         <br><b>Scope required:</b> `profile:create`
       operationId: createProfile
       parameters:
         - $ref: '#/components/parameters/SourceQuery'
+        - $ref: '#/components/parameters/SourceKey'
       requestBody:
         required: true
         content:
@@ -257,7 +264,7 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: '#/components/responses/SourceKeyUnauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '500':
@@ -365,6 +372,9 @@ paths:
         the attributes covered by a consent the profile has given are returned. Use
         `consentCategoryId` to limit this to specific consent categories.
 
+        With `?source=<sourceId>`, the call must also send the source's API key in
+        `X-Source-Key`; see the `401`.
+
         <br><b>Scope required:</b> `profile:view`
       operationId: getProfile
       parameters:
@@ -398,6 +408,7 @@ paths:
             items:
               type: string
         - $ref: '#/components/parameters/SourceQuery'
+        - $ref: '#/components/parameters/SourceKey'
       responses:
         '200':
           description: |
@@ -416,7 +427,7 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: '#/components/responses/SourceKeyUnauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
@@ -433,7 +444,8 @@ paths:
         patch is applied to that profile's data.
 
         With `?source=<sourceId>`, the body goes through the source's transformation when one is
-        linked (otherwise it is in CDS format).
+        linked (otherwise it is in CDS format), and the call must also send the source's API key
+        in `X-Source-Key`; see the `401`.
 
         Each attribute of `identity_attributes` and `traits` whose value the patch actually
         changes gets an entry in its history (see `GET /profiles/{profileId}/sources/history`): `SET`
@@ -449,6 +461,7 @@ paths:
       operationId: patchProfile
       parameters:
         - $ref: '#/components/parameters/SourceQuery'
+        - $ref: '#/components/parameters/SourceKey'
       requestBody:
         required: true
         content:
@@ -469,7 +482,7 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: '#/components/responses/SourceKeyUnauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
@@ -1581,6 +1594,10 @@ paths:
         A `name` that another source of the organization already uses gives a 409.
 
         The response is the new source with its `source_id`; this is where the caller learns it.
+        It also carries `api_key`, the key the source sends in `X-Source-Key` on the profile
+        calls with `?source=`. The key is returned only here and by
+        `POST /sources/{sourceId}/rotate-key`: CDS stores only a hash of it, so it cannot be
+        read again. Every later response shows only `api_key_hint`.
 
         <br><b>Scope required:</b> `source:create`
       operationId: addSource
@@ -1610,10 +1627,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Source'
+                $ref: '#/components/schemas/SourceCreated'
               examples:
                 application:
-                  summary: The new source, with the `source_id` CDS generated
+                  summary: The new source, with the `source_id` and the `api_key` CDS generated
                   value:
                     source_id: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
                     name: Mobile App
@@ -1621,6 +1638,8 @@ paths:
                     description: Events from the iOS and Android apps
                     icon_url: https://cdn.example.com/icons/mobile.png
                     transformation_id: 7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70
+                    api_key: cds_sk_BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY
+                    api_key_hint: cds_sk_…kJSY
                     created_at: '2026-11-25T06:00:00Z'
                     updated_at: '2026-11-25T06:00:00Z'
         '400':
@@ -1640,7 +1659,7 @@ paths:
         The sources of the organization, newest first. The response is a plain array, without
         pagination; an organization with no sources gets an empty array. Each item has its
         `source_id`, so the items can be told apart. `transformation_id` is present only on a
-        source with a linked transformation.
+        source with a linked transformation. A source shows `api_key_hint`, never its key.
 
         <br><b>Scope required:</b> `source:view`
       operationId: getAllSources
@@ -1663,6 +1682,7 @@ paths:
                       description: Events from the iOS and Android apps
                       icon_url: https://cdn.example.com/icons/mobile.png
                       transformation_id: 7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70
+                      api_key_hint: cds_sk_…kJSY
                       created_at: '2026-11-25T06:00:00Z'
                       updated_at: '2026-11-25T06:00:00Z'
                     - source_id: 9a4d2e7b-1c3f-4b8a-a6e5-0f2c7d9b3e14
@@ -1670,6 +1690,7 @@ paths:
                       type: WEBHOOK
                       description: Contacts synced from Salesforce, already in CDS format
                       icon_url: https://cdn.example.com/icons/salesforce.png
+                      api_key_hint: cds_sk_…Xc3T
                       created_at: '2026-11-20T08:30:00Z'
                       updated_at: '2026-11-22T14:10:00Z'
                 empty:
@@ -1692,7 +1713,7 @@ paths:
       summary: Get source by ID
       description: |
         A `sourceId` that is not a UUID gives a 400. The response does not repeat `source_id`,
-        which the caller already gave in the path.
+        which the caller already gave in the path. It shows `api_key_hint`, never the key.
 
         <br><b>Scope required:</b> `source:view`
       operationId: getSource
@@ -1712,6 +1733,7 @@ paths:
                     description: Events from the iOS and Android apps
                     icon_url: https://cdn.example.com/icons/mobile.png
                     transformation_id: 7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70
+                    api_key_hint: cds_sk_…kJSY
                     created_at: '2026-11-25T06:00:00Z'
                     updated_at: '2026-11-25T06:00:00Z'
                 withoutTransformation:
@@ -1721,6 +1743,7 @@ paths:
                     type: WEBHOOK
                     description: Contacts synced from Salesforce, already in CDS format
                     icon_url: https://cdn.example.com/icons/salesforce.png
+                    api_key_hint: cds_sk_…Xc3T
                     created_at: '2026-11-20T08:30:00Z'
                     updated_at: '2026-11-22T14:10:00Z'
         '400':
@@ -1758,7 +1781,9 @@ paths:
         `GET /profiles/{profileId}/sources/history` keeps the name the source had at the time of
         that change, as it does for a deleted source.
 
-        The response does not repeat `source_id`, which the caller already gave in the path.
+        A patch does not change the API key; use `POST /sources/{sourceId}/rotate-key`. The
+        response does not repeat `source_id`, which the caller already gave in the path, and
+        shows `api_key_hint`, never the key.
 
         <br><b>Scope required:</b> `source:update`
       operationId: patchSource
@@ -1793,6 +1818,7 @@ paths:
                     type: APPLICATION
                     description: Events from the iOS and Android apps
                     icon_url: https://cdn.example.com/icons/mobile.png
+                    api_key_hint: cds_sk_…kJSY
                     created_at: '2026-11-25T06:00:00Z'
                     updated_at: '2026-11-30T09:45:00Z'
         '400':
@@ -1811,8 +1837,9 @@ paths:
       tags: [Sources]
       summary: Delete source
       description: |
-        Deletes the source. The profiles it wrote are not changed,
-        and their `GET /profiles/{profileId}/sources/history` keeps the source's name.
+        Deletes the source and its API key, so the key stops working at once. The profiles it
+        wrote are not changed, and their `GET /profiles/{profileId}/sources/history` keeps the
+        source's name.
 
         The call is idempotent: deleting a source that does not exist also returns a 204. A
         `sourceId` that is not a UUID gives a 400.
@@ -1828,6 +1855,47 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /sources/{sourceId}/rotate-key:
+    parameters:
+      - $ref: '#/components/parameters/SourceId'
+    post:
+      tags: [Sources]
+      summary: Rotate the API key of a source
+      description: |
+        Generates a new API key for the source and returns it. The call takes no body. The old
+        key stops working at once: a profile call that sends it in `X-Source-Key` gets a 401
+        (CDS-18017). A source that has no key yet, such as one added before keys existed, gets
+        its first key.
+
+        The new key is returned only in this response; CDS stores only a hash of it. Later
+        responses show only `api_key_hint`. The source itself, including `updated_at`, does not
+        change.
+
+        A `sourceId` that is not a UUID gives a 400. A child organization cannot rotate a key.
+
+        <br><b>Scope required:</b> `source:update`
+      operationId: rotateSourceKey
+      responses:
+        '200':
+          description: Key rotated. The old key no longer works.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceKey'
+              example:
+                api_key: cds_sk_ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q
+                api_key_hint: cds_sk_…Cg4Q
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -2344,10 +2412,26 @@ components:
         does not need a transformation: with none linked, the body is in CDS format. With one
         linked, the body is in the source's format and the transformation must be `ACTIVE`
         (CDS-18012).
+
+        With `?source=`, the call must also send the source's API key in `X-Source-Key`. The
+        key is checked on top of the OAuth token and its scopes, which are still required.
+        A missing header, a wrong key, the key of another source, or a source that has no key
+        gives a 401 (CDS-18017).
       schema:
         type: string
         format: uuid
       example: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+    SourceKey:
+      name: X-Source-Key
+      in: header
+      required: false
+      description: |
+        The API key of the source named by `?source=`, as returned by `POST /sources` or
+        `POST /sources/{sourceId}/rotate-key`. Required when `?source=` is given; ignored
+        without it.
+      schema:
+        $ref: '#/components/schemas/SourceApiKey'
+      example: cds_sk_BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY
     RuleId:
       name: ruleId
       in: path
@@ -2400,6 +2484,19 @@ components:
             code: CDS-18006
             message: Source not found.
             description: No source with ID '3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90' exists in organization 'carbon.super'.
+    SourceKeyUnauthorized:
+      description: |
+        Unauthorized. The credentials are missing or not valid for the organization of the path,
+        or, with `?source=`, `X-Source-Key` is missing, is not the current key of that source, or
+        the source has no key (CDS-18017).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CDS-18017
+            message: Invalid source key.
+            description: The 'X-Source-Key' header is missing or is not the key of the source.
     SourceConflict:
       description: Conflict. Another source of the organization already uses this name.
       content:
@@ -3034,6 +3131,8 @@ components:
           format: uuid
           description: The linked transformation. Present only when a transformation is linked.
           example: 7b1e0c2a-5d4f-4e8b-9a3c-2f6d8e1b4a70
+        api_key_hint:
+          $ref: '#/components/schemas/SourceApiKeyHint'
         created_at:
           type: string
           format: date-time
@@ -3063,8 +3162,8 @@ components:
 
     Source:
       description: |
-        A source with its `source_id`. Returned by `POST /sources`, where the caller learns the
-        new ID, and by `GET /sources`, where it tells the items apart.
+        A source with its `source_id`. Returned by `GET /sources`, where it tells the items
+        apart, and, with its `api_key`, by `POST /sources` (see `SourceCreated`).
       allOf:
         - type: object
           required:
@@ -3077,6 +3176,53 @@ components:
               description: Identifier CDS generated when the source was added, a lowercase UUID.
               example: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
         - $ref: '#/components/schemas/SourceDetails'
+
+    SourceCreated:
+      description: |
+        The response of `POST /sources`: the new source with its `source_id` and its `api_key`.
+        The key is returned only here and by `POST /sources/{sourceId}/rotate-key`.
+      allOf:
+        - $ref: '#/components/schemas/Source'
+        - type: object
+          required:
+            - api_key
+            - api_key_hint
+          properties:
+            api_key:
+              $ref: '#/components/schemas/SourceApiKey'
+
+    SourceKey:
+      type: object
+      description: The response of `POST /sources/{sourceId}/rotate-key`.
+      required:
+        - api_key
+        - api_key_hint
+      properties:
+        api_key:
+          $ref: '#/components/schemas/SourceApiKey'
+        api_key_hint:
+          $ref: '#/components/schemas/SourceApiKeyHint'
+
+    SourceApiKey:
+      type: string
+      minLength: 50
+      maxLength: 50
+      description: |
+        The API key of a source: `cds_sk_` followed by 32 random bytes in unpadded base64url
+        (43 characters). Returned only when it is generated, by `POST /sources` and
+        `POST /sources/{sourceId}/rotate-key`; CDS stores only its SHA-256 hash. Sent in
+        `X-Source-Key` on the profile calls with `?source=`.
+      example: cds_sk_BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY
+
+    SourceApiKeyHint:
+      type: string
+      readOnly: true
+      maxLength: 16
+      description: |
+        Identifies the current key without revealing it: `cds_sk_…` and the last 4 characters
+        of the key. Absent for a source that has no key yet (one added before keys existed);
+        `POST /sources/{sourceId}/rotate-key` gives it one.
+      example: cds_sk_…kJSY
 
     AttributeSource:
       type: object

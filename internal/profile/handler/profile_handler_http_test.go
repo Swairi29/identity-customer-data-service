@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -37,6 +38,7 @@ import (
 	profileService "github.com/wso2/identity-customer-data-service/internal/profile/service"
 	schemaModel "github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
 	schemaStore "github.com/wso2/identity-customer-data-service/internal/profile_schema/store"
+	sourceModel "github.com/wso2/identity-customer-data-service/internal/source/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
@@ -57,6 +59,9 @@ type profileHandlerEnv struct {
 	auth   setup.AuthStub
 	h      *ProfileHandler
 	svc    *profileService.ProfilesService
+	// sourceKeys are the API keys of the sources a test added, by source ID. call sends the key of the
+	// ?source= source in X-Source-Key, as a registered app does.
+	sourceKeys map[string]string
 }
 
 func newProfileHandlerEnv(t *testing.T) *profileHandlerEnv {
@@ -97,9 +102,19 @@ func (e *profileHandlerEnv) addTrait(t *testing.T, name, valueType string) {
 	}}, constants.Traits, e.orgID))
 }
 
+// call sends a request to the handler. A query with ?source= for a source the test added sends its key.
 func (e *profileHandlerEnv) call(t *testing.T, handler http.HandlerFunc, method, token, query, body string,
 	pathValues map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
+	request := e.request(method, token, query, body, pathValues)
+	if key, ok := e.sourceKeys[querySource(query)]; ok {
+		request.Header.Set(sourceModel.SourceKeyHeader, key)
+	}
+	return serve(handler, request)
+}
+
+// request builds a request to the profile API of the org, without an X-Source-Key.
+func (e *profileHandlerEnv) request(method, token, query, body string, pathValues map[string]string) *http.Request {
 	request := httptest.NewRequest(method, "/t/"+e.handle+"/cds/api/v1/profiles"+query, strings.NewReader(body))
 	request = request.WithContext(context.WithValue(request.Context(), constants.TenantContextKey, e.handle))
 	if token != "" {
@@ -109,9 +124,26 @@ func (e *profileHandlerEnv) call(t *testing.T, handler http.HandlerFunc, method,
 	for name, value := range pathValues {
 		request.SetPathValue(name, value)
 	}
+	return request
+}
+
+func serve(handler http.HandlerFunc, request *http.Request) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	handler(recorder, request)
 	return recorder
+}
+
+// querySource returns the ?source= of a query such as "/p-1?source=abc", or "" when it has none.
+func querySource(query string) string {
+	_, raw, found := strings.Cut(query, "?")
+	if !found {
+		return ""
+	}
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return ""
+	}
+	return values.Get("source")
 }
 
 // markConsoleSystemApp lists the Console, which the stub token speaks for, as a system

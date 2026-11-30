@@ -621,25 +621,39 @@ var GetConsentCategoryAttributesByCategoryIDs = newQuery("CDS-CON-15",
 
 // InsertSource stores a new source.
 var InsertSource = newQuery("CDS-SRC-01",
-	`INSERT INTO sources (source_id, org_id, name, description, icon_url, transformation_id, created_at, updated_at)
-	 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`)
+	`INSERT INTO sources (source_id, org_id, name, type, description, icon_url, transformation_id, created_at,
+		updated_at)
+	 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`)
+
+// The selects of a source read the hint of its API key, NULL for a source that has no key, and never the
+// hash.
 
 // GetSourcesByOrg returns every source of an org, newest first.
 var GetSourcesByOrg = newQuery("CDS-SRC-02",
-	`SELECT source_id, org_id, name, description, icon_url, transformation_id, created_at, updated_at FROM sources
-	 WHERE org_id = $1 ORDER BY created_at DESC, id DESC`)
+	`SELECT s.source_id AS source_id, s.org_id AS org_id, s.name AS name, s.type AS type,
+		s.description AS description, s.icon_url AS icon_url, s.transformation_id AS transformation_id,
+		s.created_at AS created_at, s.updated_at AS updated_at, c.key_hint AS key_hint
+	 FROM sources s LEFT JOIN source_credentials c ON c.source_id = s.source_id
+	 WHERE s.org_id = $1 ORDER BY s.created_at DESC, s.id DESC`)
 
 // GetSourceByID returns the source of an org with the given ID.
 var GetSourceByID = newQuery("CDS-SRC-03",
-	`SELECT source_id, org_id, name, description, icon_url, transformation_id, created_at, updated_at FROM sources
-	 WHERE source_id = $1 AND org_id = $2`)
+	`SELECT s.source_id AS source_id, s.org_id AS org_id, s.name AS name, s.type AS type,
+		s.description AS description, s.icon_url AS icon_url, s.transformation_id AS transformation_id,
+		s.created_at AS created_at, s.updated_at AS updated_at, c.key_hint AS key_hint
+	 FROM sources s LEFT JOIN source_credentials c ON c.source_id = s.source_id
+	 WHERE s.source_id = $1 AND s.org_id = $2`)
 
 // GetSourceByName returns the source of an org with the given name.
 var GetSourceByName = newQuery("CDS-SRC-04",
-	`SELECT source_id, org_id, name, description, icon_url, transformation_id, created_at, updated_at FROM sources
-	 WHERE name = $1 AND org_id = $2`)
+	`SELECT s.source_id AS source_id, s.org_id AS org_id, s.name AS name, s.type AS type,
+		s.description AS description, s.icon_url AS icon_url, s.transformation_id AS transformation_id,
+		s.created_at AS created_at, s.updated_at AS updated_at, c.key_hint AS key_hint
+	 FROM sources s LEFT JOIN source_credentials c ON c.source_id = s.source_id
+	 WHERE s.name = $1 AND s.org_id = $2`)
 
 // UpdateSource writes the editable fields of a source: name, description, icon_url and transformation_id.
+// type is set on insert and never changes.
 var UpdateSource = newQuery("CDS-SRC-05",
 	`UPDATE sources SET name = $1, description = $2, icon_url = $3, transformation_id = $4, updated_at = $5
 	 WHERE source_id = $6 AND org_id = $7`)
@@ -666,6 +680,20 @@ var GetAttributeChanges = newQuery("CDS-SRC-12",
 var GetAttributeChangesOfAttribute = newQuery("CDS-SRC-13",
 	`SELECT change_id, profile_id, attribute_path, action, source_id, source_name, changed_at
 	 FROM profile_attribute_sources WHERE profile_id = $1 AND org_id = $2 AND attribute_path = $3`)
+
+// InsertSourceCredential stores the API key of a source as its hash and hint.
+var InsertSourceCredential = newQuery("CDS-SRC-14",
+	`INSERT INTO source_credentials (source_id, org_id, key_hash, key_hint, created_at)
+	 VALUES ($1, $2, $3, $4, $5)`)
+
+// DeleteSourceCredential removes the API key of a source of an org. A rotation runs it before
+// InsertSourceCredential, in one transaction.
+var DeleteSourceCredential = newQuery("CDS-SRC-15",
+	`DELETE FROM source_credentials WHERE source_id = $1 AND org_id = $2`)
+
+// GetSourceKeyHash returns the hash of the API key of a source of an org.
+var GetSourceKeyHash = newQuery("CDS-SRC-16",
+	`SELECT key_hash FROM source_credentials WHERE source_id = $1 AND org_id = $2`)
 
 // InsertCookie stores a new profile cookie.
 var InsertCookie = newQuery("CDS-CKI-01",

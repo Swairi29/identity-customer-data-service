@@ -64,7 +64,8 @@ func Middleware(next http.Handler, lookup OriginsLookup, deploymentOrigins func(
 			if reqHeaders := r.Header.Get("Access-Control-Request-Headers"); reqHeaders != "" {
 				w.Header().Set("Access-Control-Allow-Headers", reqHeaders)
 			} else {
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+				// X-Source-Key carries the API key of a source on the profile calls with ?source=.
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Source-Key")
 			}
 			w.Header().Set("Access-Control-Expose-Headers", "Content-Length")
 			w.Header().Set("Access-Control-Allow-Credentials", "true")

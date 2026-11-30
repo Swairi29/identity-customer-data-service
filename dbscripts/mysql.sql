@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS sources
     source_id   VARCHAR(36)   NOT NULL,
     org_id      VARCHAR(255)  NOT NULL,
     name        VARCHAR(255)  NOT NULL,
+    type        VARCHAR(32)   NOT NULL,
     description VARCHAR(1024),
     icon_url    VARCHAR(2048) NOT NULL,
     transformation_id VARCHAR(36),
@@ -118,6 +119,21 @@ CREATE TABLE IF NOT EXISTS sources
     updated_at  DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     UNIQUE KEY uq_sources_source_id (source_id),
     UNIQUE KEY uq_sources_org_id_name (org_id, name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- The API key of each source, at most one row per source. key_hash is the SHA-256 of the key in
+-- hex; the key itself is never stored. key_hint is "cds_sk_", an ellipsis (U+2026) and the last
+-- 4 characters of the key, for display. Rotating the key replaces the row, and deleting the
+-- source deletes it.
+CREATE TABLE IF NOT EXISTS source_credentials
+(
+    source_id  VARCHAR(36)  NOT NULL PRIMARY KEY,
+    org_id     VARCHAR(255) NOT NULL,
+    key_hash   VARCHAR(64)  NOT NULL,
+    key_hint   VARCHAR(16)  NOT NULL,
+    created_at DATETIME(6)  NOT NULL,
+    CONSTRAINT fk_source_credentials_source
+        FOREIGN KEY (source_id) REFERENCES sources (source_id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 -- The attribute history of each profile: one row per actual change to an attribute of identity_attributes or

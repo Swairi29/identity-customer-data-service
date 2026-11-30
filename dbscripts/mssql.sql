@@ -129,12 +129,30 @@ CREATE TABLE dbo.sources
     source_id   NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL UNIQUE,
     org_id      NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
     name        NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    type        NVARCHAR(32) COLLATE Latin1_General_100_BIN2 NOT NULL,
     description NVARCHAR(1024) COLLATE Latin1_General_100_BIN2,
     icon_url    NVARCHAR(2048) COLLATE Latin1_General_100_BIN2 NOT NULL,
     transformation_id NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NULL,
     created_at  DATETIME2(6) NOT NULL DEFAULT SYSUTCDATETIME(),
     updated_at  DATETIME2(6) NOT NULL DEFAULT SYSUTCDATETIME(),
     CONSTRAINT uq_sources_org_id_name UNIQUE (org_id, name)
+);
+END;
+
+-- The API key of each source, at most one row per source. key_hash is the SHA-256 of the key in
+-- hex; the key itself is never stored. key_hint is "cds_sk_", an ellipsis (U+2026) and the last
+-- 4 characters of the key, for display. Rotating the key replaces the row, and deleting the
+-- source deletes it.
+IF OBJECT_ID(N'dbo.source_credentials', N'U') IS NULL
+BEGIN
+CREATE TABLE dbo.source_credentials
+(
+    source_id  NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY
+        REFERENCES dbo.sources (source_id) ON DELETE CASCADE,
+    org_id     NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    key_hash   NVARCHAR(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    key_hint   NVARCHAR(16) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    created_at DATETIME2(6) NOT NULL
 );
 END;
 

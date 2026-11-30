@@ -40,11 +40,13 @@ import (
 
 // SourceServiceInterface defines the source service.
 type SourceServiceInterface interface {
-	AddSource(ctx context.Context, org orgModel.Ref, source model.Source) (*model.Source, error)
+	AddSource(ctx context.Context, org orgModel.Ref, source model.Source) (*model.CreatedSource, error)
 	GetSources(ctx context.Context, org orgModel.Ref) ([]model.Source, error)
 	GetSource(ctx context.Context, org orgModel.Ref, sourceID string) (*model.Source, error)
 	UpdateSource(ctx context.Context, org orgModel.Ref, sourceID string, patch model.SourcePatch) (*model.Source, error)
 	DeleteSource(ctx context.Context, org orgModel.Ref, sourceID string) error
+	RotateSourceKey(ctx context.Context, org orgModel.Ref, sourceID string) (*model.SourceKey, error)
+	VerifySourceKey(ctx context.Context, org orgModel.Ref, source model.Source, key string) error
 	ResolveRequestSource(ctx context.Context, org orgModel.Ref, sourceID string) (*model.Source, error)
 	ToCDSFormat(ctx context.Context, org orgModel.Ref, source model.Source, payload map[string]any) (
 		map[string]any, error)
@@ -72,9 +74,11 @@ func NewSourceService(transformations TransformationLookup) *SourceService {
 // datasource stores, so the response of a write matches what a later read returns.
 var now = func() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
 
-// AddSource validates the source, generates its ID and timestamps, and stores it. A name the org already
-// uses gives a 409. A child organization cannot add sources.
-func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref, source model.Source) (*model.Source, error) {
+// AddSource validates the source, generates its ID, timestamps and API key, and stores the source with the
+// hash of the key in one transaction. The returned source carries the key, the only time it is available. A
+// name the org already uses gives a 409. A child organization cannot add sources.
+func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref, source model.Source) (
+	*model.CreatedSource, error) {
 	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
 		return nil, err
 	}
@@ -98,14 +102,21 @@ func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref, source 
 	source.CreatedAt = now()
 	source.UpdatedAt = source.CreatedAt
 
-	if err := store.AddSource(ctx, source); err != nil {
+	key, credential, err := newAPIKey(source.SourceID, org.ID)
+	if err != nil {
+		return nil, keyGenerationError(errors2.AddSource, err)
+	}
+	credential.CreatedAt = source.CreatedAt
+	source.KeyHint = key.Hint
+
+	if err := store.AddSource(ctx, source, credential); err != nil {
 		// Another request took the name between the check above and the insert.
 		if errors.Is(err, store.ErrNameTaken) {
 			return nil, nameTaken(source.Name)
 		}
 		return nil, err
 	}
-	return &source, nil
+	return &model.CreatedSource{Source: source, APIKey: key.APIKey}, nil
 }
 
 // GetSources returns the sources of the org, newest first. An org without sources gets an empty list.
@@ -222,6 +233,9 @@ func validateSource(source model.Source) error {
 	if err := validateName(source.Name); err != nil {
 		return err
 	}
+	if err := validateType(source.Type); err != nil {
+		return err
+	}
 	if err := validateIconURL(source.IconURL); err != nil {
 		return err
 	}
@@ -233,6 +247,15 @@ func validateName(name string) error {
 	if name == "" || utf8.RuneCountInString(name) > model.MaxNameLength {
 		return clientError(errors2.SourceNameInvalid, http.StatusBadRequest,
 			fmt.Sprintf("'name' must be 1-%d characters after trimming.", model.MaxNameLength))
+	}
+	return nil
+}
+
+// validateType checks that the type is one of model.SourceTypes. A missing type is "" and fails too.
+func validateType(sourceType model.SourceType) error {
+	if !sourceType.IsValid() {
+		return clientError(errors2.SourceTypeInvalid, http.StatusBadRequest,
+			"'type' is required and must be one of WEBHOOK, APPLICATION or IDENTITY_PROVIDER.")
 	}
 	return nil
 }
