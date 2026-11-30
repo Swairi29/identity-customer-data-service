@@ -52,6 +52,7 @@ info:
     | CDS-18019 | 400 | An `attribute` of the permissions is not `identity_attributes.<name>` or `traits.<name>` for a top-level attribute, or is not in the profile schema of the organization. |
     | CDS-18020 | 400 | The permissions list the same `attribute` more than once. |
     | CDS-18021 | 400 | A permission has `write: true` and `read: false`; `write` needs `read`. |
+    | CDS-18022 | 403 | A profile write with `?source=` changes an attribute the source has no `write` permission for. The description lists every refused attribute; nothing is stored. |
 
     CDS-18011 and CDS-18014 are retired and reserved.
   version: 0.0.1
@@ -225,6 +226,14 @@ paths:
         A call with `?source=` must also send the source's API key in `X-Source-Key`; see the
         `401`.
 
+        With `?source=`, the source's attribute permissions apply (see the `source` parameter):
+        - every attribute of `identity_attributes` and `traits` the new profile has needs
+          `write`. If any is not permitted, nothing is stored, no history is written, and the
+          call returns a 403 (CDS-18022) that lists every refused attribute. The attributes are
+          checked in CDS format, after the source's transformation.
+        - the profile returned, by the 201 and by the 200 for an existing cookie, has only the
+          attributes of `identity_attributes` and `traits` the source may `read`.
+
         The 200 for an existing `cds_profile` cookie writes nothing, so it adds no history.
 
         <br><b>Scope required:</b> `profile:create`
@@ -272,7 +281,7 @@ paths:
         '401':
           $ref: '#/components/responses/SourceKeyUnauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/SourceWriteForbidden'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -379,7 +388,11 @@ paths:
         `consentCategoryId` to limit this to specific consent categories.
 
         With `?source=<sourceId>`, the call must also send the source's API key in
-        `X-Source-Key`; see the `401`.
+        `X-Source-Key`; see the `401`. The profile then has only the attributes of
+        `identity_attributes` and `traits` the source may `read` (see the `source` parameter).
+        This applies on top of the consent filter: an attribute must pass both. It is applied in
+        CDS format, before the reverse of the source's transformation, so the source never
+        receives an attribute it cannot read.
 
         <br><b>Scope required:</b> `profile:view`
       operationId: getProfile
@@ -453,6 +466,16 @@ paths:
         linked (otherwise it is in CDS format), and the call must also send the source's API key
         in `X-Source-Key`; see the `401`.
 
+        With `?source=`, the source's attribute permissions apply (see the `source` parameter):
+        - every attribute of `identity_attributes` and `traits` the patch changes, by adding,
+          changing or removing it, needs `write`. Sending a value the attribute already has is
+          not a change and needs no permission. If any change is not permitted, the whole patch
+          is refused: nothing is stored, no history is written, and the call returns a 403
+          (CDS-18022) that lists every refused attribute. The attributes are checked in CDS
+          format, after the source's transformation.
+        - the profile returned has only the attributes of `identity_attributes` and `traits`
+          the source may `read`.
+
         Each attribute of `identity_attributes` and `traits` whose value the patch actually
         changes gets an entry in its history (see `GET /profiles/{profileId}/sources/history`): `SET`
         when it is added or changed, `REMOVED` when it is taken away. Sending a value the
@@ -490,7 +513,7 @@ paths:
         '401':
           $ref: '#/components/responses/SourceKeyUnauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/SourceWriteForbidden'
         '404':
           $ref: '#/components/responses/ProfileNotFound'
         '500':
@@ -2563,7 +2586,14 @@ components:
         What the source may read and write is set by its attribute permissions (see
         `GET /sources/{sourceId}/permissions`). They deny by default: an attribute without an
         entry can be neither read nor written by the source, so a source with no permissions
-        can do neither for any attribute.
+        can do neither for any attribute. They cover the top-level attributes of
+        `identity_attributes` and `traits`, in CDS names, and not `application_data`:
+        - a write that adds, changes or removes an attribute without `write` is refused as a
+          whole with a 403 (CDS-18022), and nothing is stored
+        - a profile returned to the source has only the attributes it may `read`; `profile_id`,
+          `user_id`, `meta` and the merge references are always returned
+
+        Calls without `?source=`, and the merges CDS makes itself, are not checked.
       schema:
         type: string
         format: uuid
@@ -2631,6 +2661,20 @@ components:
             code: CDS-18006
             message: Source not found.
             description: No source with ID '3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90' exists in organization 'carbon.super'.
+    SourceWriteForbidden:
+      description: |
+        Forbidden. The token does not have the scope the operation requires, a child
+        organization tried to write, or, with `?source=`, the write changes attributes the
+        source has no `write` permission for (CDS-18022). For CDS-18022 the description lists
+        every refused attribute, and nothing is stored.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CDS-18022
+            message: Source not permitted to write.
+            description: 'The source may not write: identity_attributes.phone_number, traits.loyalty_tier.'
     SourceKeyUnauthorized:
       description: |
         Unauthorized. The credentials are missing or not valid for the organization of the path,
