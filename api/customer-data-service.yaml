@@ -25,6 +25,7 @@ info:
     - Configure the unification rules that decide when two profiles belong to the same person.
     - Review and resolve the profile merges that identity resolution held back.
     - Manage consent categories and the attributes each category covers.
+    - Register and manage the data sources of an organization.
     - Configure the service for an organization.
     - Share schema attributes and unification rules with child organizations, and select which
       child organizations can use the service.
@@ -1489,6 +1490,602 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /sources:
+    post:
+      tags: [Sources]
+      summary: Add a source
+      description: |
+        Registers a data source, optionally with its attribute `permissions`, in one
+        transaction: if anything is invalid, nothing is created. Omitted `permissions` means the
+        source can read and write nothing. The 201 carries the source's first API key in
+        `api_keys`: one entry, with `latest: true` and its `key_value`, which is returned only this
+        once. A child organization cannot add a source.
+
+        <br><b>Scope required:</b> `source:create`
+      operationId: addSource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourceRequest'
+            examples:
+              withPermissions:
+                summary: An application source with permissions on all three kinds of attribute
+                value:
+                  name: Mobile App
+                  type: APPLICATION
+                  description: Events from the iOS and Android apps
+                  icon_url: https://cdn.example.com/icons/mobile.png
+                  permissions:
+                    - attribute: identity_attributes.email
+                      read: true
+                      write: false
+                    - attribute: traits.loyalty_tier
+                      read: true
+                      write: true
+                    - attribute: application_data.mobile_app.theme
+                      read: true
+                      write: true
+              withoutPermissions:
+                summary: A webhook source with no icon and no permissions
+                value:
+                  name: Salesforce CRM
+                  type: WEBHOOK
+                  description: Contacts synced from Salesforce
+      responses:
+        '201':
+          description: Source added
+          headers:
+            Location:
+              description: URL of the new source, `.../sources/{sourceId}`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceCreated'
+              examples:
+                withPermissions:
+                  summary: The new source with its `source_id`, sorted permissions and first API key
+                  value:
+                    source_id: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+                    name: Mobile App
+                    type: APPLICATION
+                    description: Events from the iOS and Android apps
+                    icon_url: https://cdn.example.com/icons/mobile.png
+                    permissions:
+                      - attribute: application_data.mobile_app.theme
+                        read: true
+                        write: true
+                      - attribute: identity_attributes.email
+                        read: true
+                        write: false
+                      - attribute: traits.loyalty_tier
+                        read: true
+                        write: true
+                    api_keys:
+                      - key_id: 5b1e9c3a-7d2f-4e8b-9a6c-2f4d8e1b7c35
+                        status: ACTIVE
+                        latest: true
+                        key_value: cds_sk_BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY
+                    created_at: '2026-11-25T06:00:00Z'
+                    updated_at: '2026-11-25T06:00:00Z'
+                withoutPermissions:
+                  summary: A new source without permissions
+                  value:
+                    source_id: 9a4d2e7b-1c3f-4b8a-a6e5-0f2c7d9b3e14
+                    name: Salesforce CRM
+                    type: WEBHOOK
+                    description: Contacts synced from Salesforce
+                    permissions: []
+                    api_keys:
+                      - key_id: 0c7a4f2e-9b1d-4a6e-8f3c-5d2b7e9a1c48
+                        status: ACTIVE
+                        latest: true
+                        key_value: cds_sk_ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q
+                    created_at: '2026-11-20T08:30:00Z'
+                    updated_at: '2026-11-20T08:30:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/SourceConflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    get:
+      tags: [Sources]
+      summary: Get all sources
+      description: |
+        The sources of the organization, newest first, as a plain array without pagination
+        (empty when there are none). Each item is a short summary: no permissions, timestamps
+        or key. Get one source for the full details.
+
+        <br><b>Scope required:</b> `source:view`
+      operationId: getAllSources
+      responses:
+        '200':
+          description: Sources retrieved
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Source'
+              examples:
+                twoSources:
+                  summary: One source with an icon, one without
+                  value:
+                    - source_id: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+                      name: Mobile App
+                      type: APPLICATION
+                      description: Events from the iOS and Android apps
+                      icon_url: https://cdn.example.com/icons/mobile.png
+                    - source_id: 9a4d2e7b-1c3f-4b8a-a6e5-0f2c7d9b3e14
+                      name: Salesforce CRM
+                      type: WEBHOOK
+                      description: Contacts synced from Salesforce
+                empty:
+                  summary: An organization with no sources
+                  value: []
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /sources/{sourceId}:
+    parameters:
+      - $ref: '#/components/parameters/SourceId'
+    get:
+      tags: [Sources]
+      summary: Get source by ID
+      description: |
+        The full source with its `permissions` (sorted, `[]` when none) and timestamps. It does
+        not repeat `source_id` and shows nothing about the API key.
+
+        <br><b>Scope required:</b> `source:view`
+      operationId: getSource
+      responses:
+        '200':
+          description: Source retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceDetails'
+              examples:
+                withPermissions:
+                  summary: A source with permissions
+                  value:
+                    name: Mobile App
+                    type: APPLICATION
+                    description: Events from the iOS and Android apps
+                    icon_url: https://cdn.example.com/icons/mobile.png
+                    permissions:
+                      - attribute: application_data.mobile_app.theme
+                        read: true
+                        write: true
+                      - attribute: identity_attributes.email
+                        read: true
+                        write: false
+                      - attribute: traits.loyalty_tier
+                        read: true
+                        write: true
+                    created_at: '2026-11-25T06:00:00Z'
+                    updated_at: '2026-11-25T06:00:00Z'
+                withoutPermissions:
+                  summary: A source with no icon and no permissions
+                  value:
+                    name: Salesforce CRM
+                    type: WEBHOOK
+                    description: Contacts synced from Salesforce
+                    permissions: []
+                    created_at: '2026-11-20T08:30:00Z'
+                    updated_at: '2026-11-22T14:10:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    patch:
+      tags: [Sources]
+      summary: Update a source
+      description: |
+        Changes only the fields sent, in one transaction; `updated_at` is set by CDS. An admin
+        call: it needs no API key and never changes the source's keys. `permissions` replaces the
+        whole list. Returns the full source with its `source_id`. A child organization cannot
+        update a source.
+
+        <br><b>Scope required:</b> `source:update`
+      operationId: patchSource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourcePatch'
+            examples:
+              renameAndRemoveIcon:
+                summary: Rename the source and remove its icon; permissions unchanged
+                value:
+                  name: Mobile Apps
+                  icon_url: null
+              replacePermissions:
+                summary: Replace the whole permission list
+                value:
+                  permissions:
+                    - attribute: traits.loyalty_tier
+                      read: true
+                      write: false
+              removePermissions:
+                summary: Remove every permission
+                value:
+                  permissions: []
+      responses:
+        '200':
+          description: Source updated. The body is the full source with its `source_id`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceUpdated'
+              examples:
+                replacePermissions:
+                  summary: After replacing the permissions
+                  value:
+                    source_id: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+                    name: Mobile App
+                    type: APPLICATION
+                    description: Events from the iOS and Android apps
+                    icon_url: https://cdn.example.com/icons/mobile.png
+                    permissions:
+                      - attribute: traits.loyalty_tier
+                        read: true
+                        write: false
+                    created_at: '2026-11-25T06:00:00Z'
+                    updated_at: '2026-12-01T09:45:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '409':
+          $ref: '#/components/responses/SourceConflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    delete:
+      tags: [Sources]
+      summary: Delete source
+      description: |
+        Deletes the source, its API keys and its attribute permissions, so its keys stop working
+        at once. The profiles it wrote are not changed.
+
+        The call is idempotent: deleting a source that does not exist also returns a 204. A
+        `sourceId` that is not a UUID gives a 400.
+
+        <br><b>Scope required:</b> `source:delete`
+      operationId: deleteSource
+      responses:
+        '204':
+          description: Source deleted, or it did not exist.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /sources/rotate-key:
+    parameters:
+      - $ref: '#/components/parameters/SourceIdQuery'
+    post:
+      tags: [Sources]
+      summary: Create a new API key for a source
+      description: |
+        Creates a new API key for the source `source_id`. The call takes no body. The new key
+        gets `latest: true`; the existing key gets `latest: false` and keeps working, so a client
+        can move to the new key before the old one is deleted with
+        `DELETE /sources/rotate-key/{keyId}`. This is also how a lost key is replaced: a key cannot
+        be recovered.
+
+        A source can have at most two keys. When it already has two, nothing is created and the
+        call returns a 409 (CDS-18027); delete a key first.
+
+        The 201 lists all the keys of the source, the new key first. Only the new key has its
+        `key_value`, and only in this response; CDS keeps only its SHA-256 hash. The source
+        itself, including `updated_at`, does not change.
+
+        A missing `source_id`, or one that is not a UUID, gives a 400. A source the organization
+        does not have gives a 404 (CDS-18006). A child organization cannot create a key.
+
+        <br><b>Scope required:</b> `source:update`
+      operationId: createSourceApiKey
+      responses:
+        '201':
+          description: Key created. The body lists all the keys of the source, the new key first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceApiKeyList'
+              examples:
+                twoKeys:
+                  summary: The new key, with its value, and the older key, which still works
+                  value:
+                    api_keys:
+                      - key_id: 8d3f6b2a-4c9e-4f1a-b7d5-6e2c9a4f8b13
+                        status: ACTIVE
+                        latest: true
+                        key_value: cds_sk_ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q
+                      - key_id: 5b1e9c3a-7d2f-4e8b-9a6c-2f4d8e1b7c35
+                        status: ACTIVE
+                        latest: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '409':
+          $ref: '#/components/responses/SourceApiKeyLimitReached'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    get:
+      tags: [Sources]
+      summary: Get the API keys of a source
+      description: |
+        The API keys of the source `source_id`, the latest key first: one or two entries. The
+        response never includes a `key_value`.
+
+        A missing `source_id`, or one that is not a UUID, gives a 400. A source the organization
+        does not have gives a 404 (CDS-18006).
+
+        <br><b>Scope required:</b> `source:view`
+      operationId: getSourceApiKeys
+      responses:
+        '200':
+          description: The keys of the source, the latest first, without their values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceApiKeyList'
+              examples:
+                twoKeys:
+                  summary: A source with two keys
+                  value:
+                    api_keys:
+                      - key_id: 8d3f6b2a-4c9e-4f1a-b7d5-6e2c9a4f8b13
+                        status: ACTIVE
+                        latest: true
+                      - key_id: 5b1e9c3a-7d2f-4e8b-9a6c-2f4d8e1b7c35
+                        status: ACTIVE
+                        latest: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /sources/rotate-key/{keyId}:
+    parameters:
+      - $ref: '#/components/parameters/KeyId'
+      - $ref: '#/components/parameters/SourceIdQuery'
+    delete:
+      tags: [Sources]
+      summary: Delete an API key of a source
+      description: |
+        Deletes the key `keyId` of the source `source_id`. The key stops working at once. If it
+        was the latest key, the remaining key becomes `latest: true`.
+
+        A source must keep at least one key: deleting its only key is refused with a 409
+        (CDS-18028), and nothing is deleted. Create a new key first.
+
+        A missing `source_id`, or a `keyId` or `source_id` that is not a UUID, gives a 400. A source
+        the organization does not have gives a 404 (CDS-18006). A source with no key `keyId`,
+        including when the key belongs to another source, gives a 404 (CDS-18029), and nothing is
+        deleted. A child organization cannot delete a key.
+
+        <br><b>Scope required:</b> `source:update`
+      operationId: deleteSourceApiKey
+      responses:
+        '204':
+          description: Key deleted. It no longer works.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceApiKeyNotFound'
+        '409':
+          $ref: '#/components/responses/SourceLastApiKey'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /sources/{sourceId}/permissions:
+    parameters:
+      - $ref: '#/components/parameters/SourceId'
+    get:
+      tags: [Sources]
+      summary: Get the attribute permissions of a source
+      description: |
+        Every permission of the source in one list, sorted by `attribute`;
+        `{"permissions": []}` when it has none.
+
+        <br><b>Scope required:</b> `source:view`
+      operationId: getSourcePermissions
+      responses:
+        '200':
+          description: The permissions of the source.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourcePermissionList'
+              examples:
+                someAttributes:
+                  summary: A source with permissions on all three kinds of attribute
+                  value:
+                    permissions:
+                      - attribute: application_data.mobile_app.theme
+                        read: true
+                        write: true
+                      - attribute: identity_attributes.email
+                        read: true
+                        write: false
+                      - attribute: traits.loyalty_tier
+                        read: true
+                        write: true
+                none:
+                  summary: A source with no permissions
+                  value:
+                    permissions: []
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    put:
+      tags: [Sources]
+      summary: Replace the attribute permissions of a source
+      description: |
+        Replaces all the permissions with the list sent, in one transaction;
+        `{"permissions": []}` removes them all. Returns the stored list. A child organization
+        cannot change permissions.
+
+        <br><b>Scope required:</b> `source:update`
+      operationId: putSourcePermissions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourcePermissionList'
+            examples:
+              replace:
+                summary: Replace the permissions with these two
+                value:
+                  permissions:
+                    - attribute: traits.loyalty_tier
+                      read: true
+                      write: true
+                    - attribute: identity_attributes.email
+                      read: true
+                      write: false
+              removeAll:
+                summary: Remove every permission
+                value:
+                  permissions: []
+      responses:
+        '200':
+          description: Permissions replaced. The body is the stored list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourcePermissionList'
+              example:
+                permissions:
+                  - attribute: identity_attributes.email
+                    read: true
+                    write: false
+                  - attribute: traits.loyalty_tier
+                    read: true
+                    write: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    patch:
+      tags: [Sources]
+      summary: Change some attribute permissions of a source
+      description: |
+        Changes only the attributes sent, in one transaction: a new attribute is added, a listed
+        one gets the new `read` and `write`, and one sent with `read: false` and `write: false`
+        is removed. Attributes not sent stay as they are. The list must not be empty. Returns
+        the full stored list. A child organization cannot change permissions.
+
+        <br><b>Scope required:</b> `source:update`
+      operationId: patchSourcePermissions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/SourcePermissionList'
+                - type: object
+                  properties:
+                    permissions:
+                      minItems: 1
+            examples:
+              addOneRemoveOne:
+                summary: Add write access to the theme, and remove the email
+                value:
+                  permissions:
+                    - attribute: application_data.mobile_app.theme
+                      read: true
+                      write: true
+                    - attribute: identity_attributes.email
+                      read: false
+                      write: false
+      responses:
+        '200':
+          description: Permissions changed. The body is the full stored list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourcePermissionList'
+              example:
+                permissions:
+                  - attribute: application_data.mobile_app.theme
+                    read: true
+                    write: true
+                  - attribute: traits.loyalty_tier
+                    read: true
+                    write: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /config:
     get:
       tags: [Admin Config]
@@ -2010,6 +2607,33 @@ components:
       required: true
       schema:
         type: string
+    SourceId:
+      name: sourceId
+      in: path
+      required: true
+      description: The `source_id` CDS generated when the source was added.
+      schema:
+        type: string
+        format: uuid
+      example: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+    SourceIdQuery:
+      name: source_id
+      in: query
+      required: true
+      description: The source_id of the source whose API keys this call manages.
+      schema:
+        type: string
+        format: uuid
+      example: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+    KeyId:
+      name: keyId
+      in: path
+      required: true
+      description: The `key_id` CDS generated when the API key was created.
+      schema:
+        type: string
+        format: uuid
+      example: 5b1e9c3a-7d2f-4e8b-9a6c-2f4d8e1b7c35
     RuleId:
       name: ruleId
       in: path
@@ -2052,6 +2676,68 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ServerError'
+    SourceNotFound:
+      description: Not Found. The organization has no source with this ID.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CDS-18006
+            message: Source not found.
+            description: No source with ID '3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90' exists in organization 'carbon.super'.
+    SourceConflict:
+      description: Conflict. Another source of the organization already uses this name.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CDS-18007
+            message: Source already exists.
+            description: A source named 'Mobile App' already exists in this organization.
+    SourceApiKeyLimitReached:
+      description: Conflict. The source already has two API keys, so nothing is created.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CDS-18027
+            message: API key limit reached.
+            description: Only two API keys can be valid at the same time. Delete a key before creating a new one.
+    SourceLastApiKey:
+      description: Conflict. The key is the only API key of the source, so nothing is deleted.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CDS-18028
+            message: Cannot delete the last API key.
+            description: A source must have at least one API key. Create a new API key before deleting this one.
+    SourceApiKeyNotFound:
+      description: |
+        Not Found. The organization has no source with this ID (CDS-18006), or the source has no
+        API key with this ID (CDS-18029), including a key that belongs to another source. Nothing
+        is deleted.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            keyNotFound:
+              summary: The source has no key with this ID
+              value:
+                code: CDS-18029
+                message: API key not found.
+                description: Source '3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90' has no API key with ID '5b1e9c3a-7d2f-4e8b-9a6c-2f4d8e1b7c35'.
+            sourceNotFound:
+              summary: The organization has no source with this ID
+              value:
+                code: CDS-18006
+                message: Source not found.
+                description: No source with ID '3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90' exists in organization 'carbon.super'.
     ProfileNotFound:
       description: Not Found. The profile does not exist.
       content:
@@ -2570,6 +3256,311 @@ components:
           type: string
           readOnly: true
           description: Schema attribute ID. Derived from the profile schema, never sent.
+
+    SourceRequest:
+      type: object
+      additionalProperties: false
+      description: The body of `POST /sources`. Fields that are not listed are rejected.
+      required:
+        - name
+        - type
+        - description
+      properties:
+        name:
+          $ref: '#/components/schemas/SourceName'
+        type:
+          $ref: '#/components/schemas/SourceType'
+        description:
+          $ref: '#/components/schemas/SourceDescription'
+        icon_url:
+          $ref: '#/components/schemas/SourceIconUrl'
+        permissions:
+          $ref: '#/components/schemas/SourcePermissions'
+
+    SourcePatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: |
+        The body of `PATCH /sources/{sourceId}`: only the fields sent change. `source_id`,
+        `type`, `created_at` and `updated_at` cannot change, and `null` is rejected for `name`,
+        `description` and `permissions`.
+      properties:
+        name:
+          $ref: '#/components/schemas/SourceName'
+        description:
+          $ref: '#/components/schemas/SourceDescription'
+        icon_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          nullable: true
+          description: The new absolute `https` icon URL; `null` removes the icon.
+          example: https://cdn.example.com/icons/mobile-v2.png
+        permissions:
+          allOf:
+            - $ref: '#/components/schemas/SourcePermissions'
+          description: Replaces the whole list; `[]` removes every permission.
+
+    SourceName:
+      type: string
+      minLength: 1
+      maxLength: 255
+      description: Display name, 1 to 255 characters after trimming, unique in the organization.
+      example: Mobile App
+
+    SourceDescription:
+      type: string
+      minLength: 1
+      maxLength: 1024
+      description: What the source is and what data it sends; 1 to 1024 characters after trimming.
+      example: Events from the iOS and Android apps
+
+    SourceIconUrl:
+      type: string
+      format: uri
+      maxLength: 2048
+      description: Absolute `https` URL of the icon shown for the source. Optional.
+      example: https://cdn.example.com/icons/mobile.png
+
+    SourceType:
+      type: string
+      enum:
+        - WEBHOOK
+        - APPLICATION
+        - IDENTITY_PROVIDER
+      description: |
+        The kind of source, fixed when it is created: `WEBHOOK` (a system that pushes data over
+        HTTP, such as a CRM), `APPLICATION` (a web or mobile app of the organization) or
+        `IDENTITY_PROVIDER`.
+      example: APPLICATION
+
+    Source:
+      type: object
+      description: An item of `GET /sources`. `icon_url` is present only when the source has one.
+      required:
+        - source_id
+        - name
+        - type
+        - description
+      properties:
+        source_id:
+          $ref: '#/components/schemas/SourceIdValue'
+        name:
+          $ref: '#/components/schemas/SourceName'
+        type:
+          $ref: '#/components/schemas/SourceType'
+        description:
+          $ref: '#/components/schemas/SourceDescription'
+        icon_url:
+          $ref: '#/components/schemas/SourceIconUrl'
+
+    SourceDetails:
+      type: object
+      description: |
+        The full source, returned by `GET /sources/{sourceId}`, which already names it in the
+        path, so it has no `source_id`. `icon_url` is present only when set.
+      required:
+        - name
+        - type
+        - description
+        - permissions
+        - created_at
+        - updated_at
+      properties:
+        name:
+          $ref: '#/components/schemas/SourceName'
+        type:
+          $ref: '#/components/schemas/SourceType'
+        description:
+          $ref: '#/components/schemas/SourceDescription'
+        icon_url:
+          $ref: '#/components/schemas/SourceIconUrl'
+        permissions:
+          $ref: '#/components/schemas/SourcePermissions'
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+          example: '2026-11-25T06:00:00Z'
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+          description: Set by CDS on every change, including a change of permissions.
+          example: '2026-11-25T06:00:00Z'
+
+    SourceCreated:
+      description: |
+        The response of `POST /sources`: the full source with its `source_id` and its first API
+        key in `api_keys`, with `latest: true` and its `key_value`. Store the key now: it cannot
+        be shown again.
+      allOf:
+        - type: object
+          required:
+            - source_id
+            - api_keys
+          properties:
+            source_id:
+              $ref: '#/components/schemas/SourceIdValue'
+            api_keys:
+              type: array
+              minItems: 1
+              maxItems: 1
+              description: The first API key of the source, with its `key_value`.
+              items:
+                allOf:
+                  - $ref: '#/components/schemas/SourceApiKeyEntry'
+                  - type: object
+                    required:
+                      - key_value
+                    properties:
+                      latest:
+                        type: boolean
+                        enum: [true]
+        - $ref: '#/components/schemas/SourceDetails'
+
+    SourceUpdated:
+      description: |
+        The response of `PATCH /sources/{sourceId}`: the full source with its `source_id`.
+      allOf:
+        - type: object
+          required:
+            - source_id
+          properties:
+            source_id:
+              $ref: '#/components/schemas/SourceIdValue'
+        - $ref: '#/components/schemas/SourceDetails'
+
+    SourceIdValue:
+      type: string
+      format: uuid
+      readOnly: true
+      description: Identifier CDS generated when the source was added, a lowercase UUID.
+      example: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+
+    SourceApiKey:
+      type: string
+      minLength: 50
+      maxLength: 50
+      description: |
+        The value of an API key of a source: `cds_sk_` followed by 32 random bytes in unpadded
+        base64url (43 characters). It is returned only in the response that creates the key,
+        `POST /sources` or `POST /sources/rotate-key`, and never again in any form; CDS keeps only
+        its SHA-256 hash. Keys never expire. If a key is lost, create a new one with
+        `POST /sources/rotate-key` and delete the lost one.
+      example: cds_sk_BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY
+
+    SourceApiKeyEntry:
+      type: object
+      additionalProperties: false
+      description: |
+        One API key of a source. A source has at least one and at most two keys, and every key
+        works until it is deleted: keys never expire. CDS records when each key was created, for
+        its own use only; that time is not in any response.
+      required:
+        - key_id
+        - status
+        - latest
+      properties:
+        key_id:
+          type: string
+          format: uuid
+          readOnly: true
+          description: Identifier CDS generated when the key was created.
+          example: 5b1e9c3a-7d2f-4e8b-9a6c-2f4d8e1b7c35
+        status:
+          type: string
+          enum: [ACTIVE]
+          description: The state of the key. Every key that exists is `ACTIVE`.
+          example: ACTIVE
+        latest:
+          type: boolean
+          description: |
+            `true` for the most recently created key of the source, `false` for the other. When
+            the latest key is deleted, the remaining key becomes `true`.
+          example: true
+        key_value:
+          allOf:
+            - $ref: '#/components/schemas/SourceApiKey'
+          description: |
+            The key itself. Present only on the key the response just created, by `POST /sources`
+            or `POST /sources/rotate-key`.
+
+    SourceApiKeyList:
+      type: object
+      additionalProperties: false
+      description: |
+        The API keys of a source, returned by `POST` and `GET /sources/rotate-key`, the latest key
+        first.
+      required:
+        - api_keys
+      properties:
+        api_keys:
+          type: array
+          minItems: 1
+          maxItems: 2
+          items:
+            $ref: '#/components/schemas/SourceApiKeyEntry'
+
+    SourcePermissions:
+      type: array
+      description: |
+        What a source may read and write, one entry per attribute; responses
+        sort by `attribute`. Deny by default: an attribute not listed can be neither read nor
+        written. An entry with `read: false` and `write: false` grants nothing and is not
+        stored. When a schema attribute is deleted, its permissions are removed with it.
+      items:
+        $ref: '#/components/schemas/SourcePermission'
+      example:
+        - attribute: identity_attributes.email
+          read: true
+          write: false
+        - attribute: traits.loyalty_tier
+          read: true
+          write: true
+
+    SourcePermission:
+      type: object
+      additionalProperties: false
+      description: |
+        What a source may do with one attribute. `write` needs `read`, except for a `writeOnly`
+        attribute, which takes no `read`. Identity attributes and `readOnly` attributes cannot
+        get `write`.
+      required:
+        - attribute
+        - read
+        - write
+      properties:
+        attribute:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: '^((identity_attributes|traits)\.[^.]+|application_data\.[^.]+\.[^.]+)$'
+          description: |
+            The full path of a top-level attribute that exists in the profile schema of the
+            organization: `identity_attributes.<name>`, `traits.<name>` or
+            `application_data.<application_identifier>.<name>`. A complex attribute such as
+            `traits.address` covers its sub-attributes.
+          example: traits.loyalty_tier
+        read:
+          type: boolean
+          description: The source may see the attribute in the profiles it reads.
+          example: true
+        write:
+          type: boolean
+          description: The source may add, change or remove the attribute.
+          example: true
+
+    SourcePermissionList:
+      type: object
+      additionalProperties: false
+      description: The body and response of `/sources/{sourceId}/permissions`.
+      required:
+        - permissions
+      properties:
+        permissions:
+          $ref: '#/components/schemas/SourcePermissions'
 
     ConsentCategoryRequest:
       type: object
