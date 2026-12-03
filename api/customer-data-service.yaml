@@ -1884,21 +1884,20 @@ paths:
   /sources/rotate-key/{keyId}:
     parameters:
       - $ref: '#/components/parameters/KeyId'
-      - $ref: '#/components/parameters/SourceIdQuery'
     delete:
       tags: [Sources]
       summary: Delete an API key of a source
       description: |
-        Deletes the key `keyId` of the source `source_id`. The key stops working at once. If it
-        was the latest key, the remaining key becomes `latest: true`.
+        Deletes the key `keyId`. A `key_id` belongs to one source, so CDS finds the source from
+        the key and the call takes no `source_id`. The key stops working at once. If it was the
+        latest key of its source, the remaining key becomes `latest: true`.
 
         A source must keep at least one key: deleting its only key is refused with a 409
         (CDS-18028), and nothing is deleted. Create a new key first.
 
-        A missing `source_id`, or a `keyId` or `source_id` that is not a UUID, gives a 400. A source
-        the organization does not have gives a 404 (CDS-18006). A source with no key `keyId`,
-        including when the key belongs to another source, gives a 404 (CDS-18029), and nothing is
-        deleted. A child organization cannot delete a key.
+        A `keyId` that is not a UUID gives a 400. A `keyId` that is not a key of a source of the
+        organization gives a 404 (CDS-18029), and nothing is deleted. A child organization cannot
+        delete a key.
 
         <br><b>Scope required:</b> `source:update`
       operationId: deleteSourceApiKey
@@ -2712,26 +2711,15 @@ components:
             description: A source must have at least one API key. Create a new API key before deleting this one.
     SourceApiKeyNotFound:
       description: |
-        Not Found. The organization has no source with this ID (CDS-18006), or the source has no
-        API key with this ID (CDS-18029), including a key that belongs to another source. Nothing
-        is deleted.
+        Not Found. No source of the organization has an API key with this ID. Nothing is deleted.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
-          examples:
-            keyNotFound:
-              summary: The source has no key with this ID
-              value:
-                code: CDS-18029
-                message: API key not found.
-                description: Source '3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90' has no API key with ID '5b1e9c3a-7d2f-4e8b-9a6c-2f4d8e1b7c35'.
-            sourceNotFound:
-              summary: The organization has no source with this ID
-              value:
-                code: CDS-18006
-                message: Source not found.
-                description: No source with ID '3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90' exists in organization 'carbon.super'.
+          example:
+            code: CDS-18029
+            message: API key not found.
+            description: No API key with ID '5b1e9c3a-7d2f-4e8b-9a6c-2f4d8e1b7c35' exists in organization 'carbon.super'.
     ProfileNotFound:
       description: Not Found. The profile does not exist.
       content:
