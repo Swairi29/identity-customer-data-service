@@ -331,3 +331,54 @@ CREATE TABLE dbo.background_jobs
 );
 CREATE INDEX idx_background_jobs_tree ON dbo.background_jobs (primary_org_id, job_type);
 END;
+
+-- Sources: the systems that send data to CDS, such as a webhook, an application or an identity provider.
+-- A name is unique in its organization; the binary collation makes that case-sensitive. Timestamps are set by
+-- CDS, in UTC.
+IF OBJECT_ID(N'dbo.sources', N'U') IS NULL
+BEGIN
+CREATE TABLE dbo.sources
+(
+    source_id   NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY,
+    org_id      NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    name        NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    type        NVARCHAR(32) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    description NVARCHAR(1024) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    icon_url    NVARCHAR(2048) COLLATE Latin1_General_100_BIN2,
+    created_at  DATETIME2(6) NOT NULL,
+    updated_at  DATETIME2(6) NOT NULL,
+    CONSTRAINT uq_sources_org_id_name UNIQUE (org_id, name)
+);
+CREATE INDEX idx_sources_org_id_created ON dbo.sources (org_id, created_at DESC);
+END;
+
+-- The API keys of a source, one or two of them. Only the hex SHA-256 of a key is stored, never the key itself.
+IF OBJECT_ID(N'dbo.source_api_keys', N'U') IS NULL
+BEGIN
+CREATE TABLE dbo.source_api_keys
+(
+    key_id     NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY,
+    source_id  NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES dbo.sources (source_id) ON DELETE CASCADE,
+    org_id     NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    key_hash   NVARCHAR(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    created_at DATETIME2(6) NOT NULL,
+    CONSTRAINT uq_source_api_keys_hash UNIQUE (key_hash)
+);
+CREATE INDEX idx_source_api_keys_source_id ON dbo.source_api_keys (source_id);
+END;
+
+-- What a source may read and write, one row per top-level schema attribute. An attribute without a row is
+-- denied. A row goes with its source, and with its schema attribute when that is deleted.
+IF OBJECT_ID(N'dbo.source_attribute_permissions', N'U') IS NULL
+BEGIN
+CREATE TABLE dbo.source_attribute_permissions
+(
+    source_id    NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES dbo.sources (source_id) ON DELETE CASCADE,
+    attribute    NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    attribute_id NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES dbo.profile_schema (attribute_id) ON DELETE CASCADE,
+    org_id       NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    can_read     BIT NOT NULL,
+    can_write    BIT NOT NULL,
+    PRIMARY KEY (source_id, attribute)
+);
+END;

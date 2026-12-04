@@ -564,4 +564,93 @@ var (
 		Code:    errorPrefix + "19001",
 		Message: "Invalid filter format.",
 	}
+
+	// Sources.
+	//   157xx - Server errors
+	//   18xxx - Client errors
+
+	AddSource = ErrorMessage{
+		Code:    errorPrefix + "15701",
+		Message: "Error while adding the source.",
+	}
+
+	GetSource = ErrorMessage{
+		Code:    errorPrefix + "15702",
+		Message: "Error while fetching the source.",
+	}
+
+	ListSources = ErrorMessage{
+		Code:    errorPrefix + "15703",
+		Message: "Error while listing the sources.",
+	}
+
+	UpdateSource = ErrorMessage{
+		Code:    errorPrefix + "15704",
+		Message: "Error while updating the source.",
+	}
+
+	DeleteSource = ErrorMessage{
+		Code:    errorPrefix + "15705",
+		Message: "Error while deleting the source.",
+	}
+
+	SourcePermissions = ErrorMessage{
+		Code:    errorPrefix + "15706",
+		Message: "Error while updating the source permissions.",
+	}
+
+	SourceAPIKey = ErrorMessage{
+		Code:    errorPrefix + "15707",
+		Message: "Error while creating or storing the API key.",
+	}
+
+	InvalidSourceRequest = ErrorMessage{
+		Code:    errorPrefix + "18001",
+		Message: "Invalid source request.",
+	}
+
+	InvalidSourceID = ErrorMessage{
+		Code:        errorPrefix + "18002",
+		Message:     "Invalid source ID.",
+		Description: "The source ID must be a UUID.",
+	}
+
+	InvalidSourceKeyID = ErrorMessage{
+		Code:        errorPrefix + "18003",
+		Message:     "Invalid API key ID.",
+		Description: "The API key ID must be a UUID.",
+	}
+
+	InvalidSourcePermission = ErrorMessage{
+		Code:    errorPrefix + "18004",
+		Message: "Invalid source permission.",
+	}
+
+	SourceNotFound = ErrorMessage{
+		Code:    errorPrefix + "18006",
+		Message: "Source not found.",
+	}
+
+	SourceAlreadyExists = ErrorMessage{
+		Code:    errorPrefix + "18007",
+		Message: "Source already exists.",
+	}
+
+	SourceAPIKeyLimitReached = ErrorMessage{
+		Code:        errorPrefix + "18027",
+		Message:     "API key limit reached.",
+		Description: "Only two API keys can be valid at the same time. Delete a key before creating a new one.",
+	}
+
+	SourceLastAPIKey = ErrorMessage{
+		Code:    errorPrefix + "18028",
+		Message: "Cannot delete the last API key.",
+		Description: "A source must have at least one API key. Create a new API key before deleting this " +
+			"one.",
+	}
+
+	SourceAPIKeyNotFound = ErrorMessage{
+		Code:    errorPrefix + "18029",
+		Message: "API key not found.",
+	}
 )

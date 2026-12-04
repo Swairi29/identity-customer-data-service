@@ -304,3 +304,50 @@ CREATE TABLE IF NOT EXISTS background_jobs
     CONSTRAINT uq_background_jobs_key UNIQUE (job_type, job_key),
     INDEX idx_background_jobs_tree (primary_org_id, job_type)
 );
+
+-- Sources: the systems that send data to CDS, such as a webhook, an application or an identity provider.
+-- A name is unique in its organization; utf8mb4_bin makes that case-sensitive. Timestamps are set by CDS, in UTC.
+CREATE TABLE IF NOT EXISTS sources
+(
+    source_id   VARCHAR(36)   NOT NULL PRIMARY KEY,
+    org_id      VARCHAR(255)  NOT NULL,
+    name        VARCHAR(255)  NOT NULL,
+    type        VARCHAR(32)   NOT NULL,
+    description VARCHAR(1024) NOT NULL,
+    icon_url    VARCHAR(2048),
+    created_at  DATETIME(6)   NOT NULL,
+    updated_at  DATETIME(6)   NOT NULL,
+    CONSTRAINT uq_sources_org_id_name UNIQUE (org_id, name),
+    INDEX idx_sources_org_id_created (org_id, created_at DESC)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- The API keys of a source, one or two of them. Only the hex SHA-256 of a key is stored, never the key itself.
+CREATE TABLE IF NOT EXISTS source_api_keys
+(
+    key_id     VARCHAR(36)  NOT NULL PRIMARY KEY,
+    source_id  VARCHAR(36)  NOT NULL,
+    org_id     VARCHAR(255) NOT NULL,
+    key_hash   CHAR(64)     NOT NULL,
+    created_at DATETIME(6)  NOT NULL,
+    CONSTRAINT fk_source_api_keys_source
+        FOREIGN KEY (source_id) REFERENCES sources (source_id) ON DELETE CASCADE,
+    CONSTRAINT uq_source_api_keys_hash UNIQUE (key_hash),
+    INDEX idx_source_api_keys_source_id (source_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- What a source may read and write, one row per top-level schema attribute. An attribute without a row is
+-- denied. A row goes with its source, and with its schema attribute when that is deleted.
+CREATE TABLE IF NOT EXISTS source_attribute_permissions
+(
+    source_id    VARCHAR(36)  NOT NULL,
+    attribute    VARCHAR(255) NOT NULL,
+    attribute_id VARCHAR(255) NOT NULL,
+    org_id       VARCHAR(255) NOT NULL,
+    can_read     BOOLEAN      NOT NULL,
+    can_write    BOOLEAN      NOT NULL,
+    PRIMARY KEY (source_id, attribute),
+    CONSTRAINT fk_source_permissions_source
+        FOREIGN KEY (source_id) REFERENCES sources (source_id) ON DELETE CASCADE,
+    CONSTRAINT fk_source_permissions_schema
+        FOREIGN KEY (attribute_id) REFERENCES profile_schema (attribute_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

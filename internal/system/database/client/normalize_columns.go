@@ -65,6 +65,8 @@ var booleanColumns = map[string]bool{
 	"is_active":      true,
 	"is_mandatory":   true,
 	"consent_status": true,
+	"can_read":       true,
+	"can_write":      true,
 }
 
 var jsonColumns = map[string]bool{
