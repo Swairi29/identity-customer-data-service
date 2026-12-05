@@ -20,6 +20,49 @@ package model
 
 import "time"
 
+// The request and response bodies of the Sources API. The stored row and the type constants are in source.go.
+
+// SourceRequest is the body of POST /sources. The handler decodes it with unknown fields rejected, as the
+// contract's additionalProperties: false asks. A required field that is missing arrives as an empty value and is
+// refused by the validation.
+type SourceRequest struct {
+	Name        string             `json:"name"`
+	Type        SourceType         `json:"type"`
+	Description string             `json:"description"`
+	IconURL     string             `json:"icon_url,omitempty"`
+	Permissions []SourcePermission `json:"permissions,omitempty"`
+}
+
+// SourcePatch is the body of PATCH /sources/{sourceId}. Only the fields sent change. source_id, type, created_at
+// and updated_at are not fields of it, so sending one fails as an unknown field.
+type SourcePatch struct {
+	Name        Optional[string] `json:"name"`
+	Description Optional[string] `json:"description"`
+	// IconURL sent as null removes the icon.
+	IconURL Optional[string] `json:"icon_url"`
+	// Permissions replaces the whole list; an empty list removes every permission.
+	Permissions Optional[[]SourcePermission] `json:"permissions"`
+}
+
+// IsEmpty reports whether the body sent no field, which the contract refuses (minProperties: 1).
+func (p SourcePatch) IsEmpty() bool {
+	return !p.Name.Set && !p.Description.Set && !p.IconURL.Set && !p.Permissions.Set
+}
+
+// SourcePermission is what a source may do with one top-level attribute of the profile schema. It is used in
+// requests and responses.
+type SourcePermission struct {
+	// Attribute is the full path, such as traits.loyalty_tier or application_data.mobile_app.theme.
+	Attribute string `json:"attribute"`
+	Read      bool   `json:"read"`
+	Write     bool   `json:"write"`
+}
+
+// SourcePermissionList is the body and the response of /sources/{sourceId}/permissions.
+type SourcePermissionList struct {
+	Permissions []SourcePermission `json:"permissions"`
+}
+
 // Source is an item of GET /sources. icon_url is left out when the source has none.
 type Source struct {
 	SourceID    string     `json:"source_id"`

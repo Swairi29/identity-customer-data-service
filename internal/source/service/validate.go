@@ -16,48 +16,34 @@
  * under the License.
  */
 
-package model
+// Package service holds the business rules of Sources: validation, IDs, timestamps, API keys, permission rules and
+// the child-organization block.
+package service
 
 import (
 	"net/url"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
+	"github.com/wso2/identity-customer-data-service/internal/source/model"
 )
 
-// The checks of the Sources contract. Each answers only whether a value is valid; the caller builds the client
-// error, with the Sources error code and a description naming the field.
+// The field checks of the Sources contract. Each answers only whether a value is valid; the caller builds the
+// client error, with the Sources error code and a description naming the field. A path or query ID is checked
+// with utils.ParseUUID.
 
-// uuidLength is the length of the 8-4-4-4-12 form of a UUID.
-const uuidLength = 36
-
-// ParseUUID accepts a UUID in its 8-4-4-4-12 form, in any case, and returns it in lower case. uuid.Parse also
-// accepts the {…}, urn:uuid:… and 32-digit forms, which the contract's format: uuid does not, so the length is
-// checked first.
-func ParseUUID(s string) (string, bool) {
-	if len(s) != uuidLength {
-		return "", false
-	}
-	parsed, err := uuid.Parse(s)
-	if err != nil {
-		return "", false
-	}
-	return parsed.String(), true
-}
-
-// TrimLength trims the spaces around s and reports whether what remains is between minLength and maxLength
+// trimLength trims the spaces around s and reports whether what remains is between minLength and maxLength
 // characters long. It counts characters, not bytes: "é" is one character in two bytes. It returns the trimmed
 // value, which is the one to store.
-func TrimLength(s string, minLength, maxLength int) (string, bool) {
+func trimLength(s string, minLength, maxLength int) (string, bool) {
 	trimmed := strings.TrimSpace(s)
 	length := utf8.RuneCountInString(trimmed)
 	return trimmed, length >= minLength && length <= maxLength
 }
 
-// ValidIconURL reports whether s is an absolute https URL of at most IconURLMaxLength characters.
-func ValidIconURL(s string) bool {
-	if s == "" || utf8.RuneCountInString(s) > IconURLMaxLength {
+// validIconURL reports whether s is an absolute https URL of at most model.IconURLMaxLength characters.
+func validIconURL(s string) bool {
+	if s == "" || utf8.RuneCountInString(s) > model.IconURLMaxLength {
 		return false
 	}
 	parsed, err := url.Parse(s)

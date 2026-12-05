@@ -30,6 +30,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	error2 "github.com/wso2/identity-customer-data-service/internal/system/errors" // Importing custom error types
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
@@ -101,6 +103,23 @@ var orgHandlePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,255}$`)
 // IsValidOrgHandle reports whether orgHandle is safe to place in a URL path.
 func IsValidOrgHandle(orgHandle string) bool {
 	return orgHandlePattern.MatchString(orgHandle) && orgHandle != "." && orgHandle != ".."
+}
+
+// uuidLength is the length of the 8-4-4-4-12 form of a UUID.
+const uuidLength = 36
+
+// ParseUUID accepts a UUID in its 8-4-4-4-12 form, in any case, and returns it in lower case. uuid.Parse also
+// accepts the {…}, urn:uuid:… and 32-digit forms, which an OpenAPI format: uuid does not, so the length is
+// checked first. It answers only whether the value is a UUID; the caller builds the client error.
+func ParseUUID(s string) (string, bool) {
+	if len(s) != uuidLength {
+		return "", false
+	}
+	parsed, err := uuid.Parse(s)
+	if err != nil {
+		return "", false
+	}
+	return parsed.String(), true
 }
 
 // ExtractOrgHandleFromPath returns the tenant that MountTenantDispatcher put in the request context,
