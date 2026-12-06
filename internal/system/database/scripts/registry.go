@@ -120,6 +120,12 @@ func AllQueries() map[string]model.DBQuery {
 		"DeleteSharePolicy":            DeleteSharePolicy,
 		"GetSharePolicyIDsByResource":  GetSharePolicyIDsByResource,
 
+		// Sources statements.
+		"InsertSource":         InsertSource,
+		"InsertSourceAPIKey":   InsertSourceAPIKey,
+		"GetSource":            GetSource,
+		"GetSourcePermissions": GetSourcePermissions,
+
 		// Templates the stores complete at runtime.
 		"InsertIdentityClaimsForProfileSchema":      InsertIdentityClaimsForProfileSchema,
 		"UpsertIdentityClaimsForProfileSchema":      UpsertIdentityClaimsForProfileSchema,
