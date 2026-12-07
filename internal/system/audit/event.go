@@ -143,4 +143,5 @@ var (
 
 	// Sources. The ID of a new source is not in the path, so the handler sets it with SetTargetID.
 	SourceCreate = Event{TargetType: TargetSource, Action: ActionCreate}
+	SourceDelete = Event{TargetType: TargetSource, Action: ActionDelete, IDParam: "sourceId"}
 )

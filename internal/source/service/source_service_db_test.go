@@ -295,3 +295,75 @@ func isLowerUUID(s string) bool {
 	parsed, err := uuid.Parse(s)
 	return err == nil && parsed.String() == s
 }
+
+func TestGetAllSources(t *testing.T) {
+	env := newSourceEnv(t)
+	none, err := env.svc.GetAllSources(env.ctx, env.org)
+	require.NoError(t, err)
+	assert.NotNil(t, none, "an empty list, not nil")
+	assert.Empty(t, none)
+
+	mobile, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+	web := validRequest()
+	web.Name = "  Web App  "
+	web.Type = model.TypeWebhook
+	web.IconURL = model.Optional[string]{Set: true, Value: "https://cdn.example.com/icon.png"}
+	webCreated, err := env.svc.AddSource(env.ctx, env.org, web)
+	require.NoError(t, err)
+	_, err = env.svc.AddSource(env.ctx, env.addPrimaryOrg(t), validRequest())
+	require.NoError(t, err)
+
+	sources, err := env.svc.GetAllSources(env.ctx, env.org)
+	require.NoError(t, err)
+	assert.Equal(t, []model.Source{
+		{SourceID: webCreated.SourceID, Name: "Web App", Type: model.TypeWebhook,
+			Description: "Events from the mobile apps", IconURL: "https://cdn.example.com/icon.png"},
+		{SourceID: mobile.SourceID, Name: "Mobile App", Type: model.TypeApplication,
+			Description: "Events from the mobile apps"},
+	}, sources, "newest first, trimmed, only this organization's")
+}
+
+func TestDeleteSource(t *testing.T) {
+	env := newSourceEnv(t)
+	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+
+	require.NoError(t, env.svc.DeleteSource(env.ctx, env.org, created.SourceID))
+
+	_, err = env.svc.GetSource(env.ctx, env.org, created.SourceID)
+	requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
+	assert.Zero(t, env.count(t, "source_api_keys"), "the key went with the source")
+	assert.NoError(t, env.svc.DeleteSource(env.ctx, env.org, created.SourceID), "a second delete succeeds too")
+	assert.NoError(t, env.svc.DeleteSource(env.ctx, env.org, uuid.New().String()), "so does an unknown ID")
+
+	_, err = env.svc.AddSource(env.ctx, env.org, validRequest())
+	assert.NoError(t, err, "the name is free again")
+}
+
+func TestDeleteSourceOfAnotherOrganization(t *testing.T) {
+	env := newSourceEnv(t)
+	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+
+	require.NoError(t, env.svc.DeleteSource(env.ctx, env.addPrimaryOrg(t), created.SourceID))
+
+	_, err = env.svc.GetSource(env.ctx, env.org, created.SourceID)
+	assert.NoError(t, err, "the source of the first organization is still there")
+}
+
+func TestChildOrganizationListAndDelete(t *testing.T) {
+	env := newSourceEnv(t)
+	parentSource, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+	child := env.addChildOrg(t, env.org)
+
+	sources, err := env.svc.GetAllSources(env.ctx, child)
+	require.NoError(t, err)
+	assert.NotNil(t, sources)
+	assert.Empty(t, sources, "a child organization does not see its parent's sources")
+
+	err = env.svc.DeleteSource(env.ctx, child, parentSource.SourceID)
+	requireClientError(t, err, http.StatusForbidden, errors2.SubOrgWriteNotAllowed.Code)
+	assert.Equal(t, 1, env.count(t, "sources"), "the parent's source is untouched")
+}

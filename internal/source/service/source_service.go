@@ -41,6 +41,8 @@ import (
 type SourceServiceInterface interface {
 	AddSource(ctx context.Context, org orgModel.Ref, req model.SourceRequest) (*model.SourceCreated, error)
 	GetSource(ctx context.Context, org orgModel.Ref, sourceID string) (*model.SourceDetails, error)
+	GetAllSources(ctx context.Context, org orgModel.Ref) ([]model.Source, error)
+	DeleteSource(ctx context.Context, org orgModel.Ref, sourceID string) error
 }
 
 // SourceService is the default implementation.
@@ -123,6 +125,22 @@ func (s *SourceService) GetSource(ctx context.Context, org orgModel.Ref,
 	}
 	details := detailsOf(*source, permissions)
 	return &details, nil
+}
+
+// GetAllSources returns the sources of the organization, newest first. A child organization sees only its own
+// sources, and it cannot add any, so its list is empty.
+func (s *SourceService) GetAllSources(ctx context.Context, org orgModel.Ref) ([]model.Source, error) {
+	return store.GetAllSources(ctx, org.ID)
+}
+
+// DeleteSource deletes a source of the organization with its API keys and permissions. A child organization
+// cannot delete one. The call is idempotent: a source that does not exist is not an error, so there is no lookup
+// first.
+func (s *SourceService) DeleteSource(ctx context.Context, org orgModel.Ref, sourceID string) error {
+	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
+		return err
+	}
+	return store.DeleteSource(ctx, sourceID, org.ID)
 }
 
 // detailsOf builds the response details of a stored source.

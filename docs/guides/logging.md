@@ -235,6 +235,7 @@ Sources:
 | Event | Operation | Details |
 |---|---|---|
 | `source.create` | `POST /sources` | |
+| `source.delete` | `DELETE /sources/{sourceId}` | |
 
 ## For developers
 

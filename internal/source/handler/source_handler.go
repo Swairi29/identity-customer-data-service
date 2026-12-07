@@ -96,6 +96,42 @@ func (h *SourceHandler) GetSource(w http.ResponseWriter, r *http.Request) {
 	utils.RespondJSON(w, http.StatusOK, source, "source")
 }
 
+// GetAllSources handles GET /sources. It answers 200 with the sources of the organization, newest first, or [].
+func (h *SourceHandler) GetAllSources(w http.ResponseWriter, r *http.Request) {
+	org, ok := organizationOf(w, r, "source:view")
+	if !ok {
+		return
+	}
+
+	sources, err := provider.NewSourceProvider().GetSourceService().GetAllSources(r.Context(), org)
+	if err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	utils.RespondJSON(w, http.StatusOK, sources, "source")
+}
+
+// DeleteSource handles DELETE /sources/{sourceId}. It answers 204 with no body, also when the source does not
+// exist.
+func (h *SourceHandler) DeleteSource(w http.ResponseWriter, r *http.Request) {
+	org, ok := organizationOf(w, r, "source:delete")
+	if !ok {
+		return
+	}
+
+	sourceID, ok := utils.ParseUUID(r.PathValue("sourceId"))
+	if !ok {
+		utils.HandleError(w, errors2.NewClientError(errors2.InvalidSourceID, http.StatusBadRequest))
+		return
+	}
+
+	if err := provider.NewSourceProvider().GetSourceService().DeleteSource(r.Context(), org, sourceID); err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // organizationOf runs the checks every source endpoint starts with: the token and its scope, the organization of
 // the path, and whether CDS is enabled for it. It writes the error response and returns false when one fails.
 func organizationOf(w http.ResponseWriter, r *http.Request, scope string) (orgModel.Ref, bool) {

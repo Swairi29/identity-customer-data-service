@@ -66,7 +66,7 @@ func newSourceHandlerEnv(t *testing.T) *sourceHandlerEnv {
 		provider.SetTestDB(nil, "")
 		testDB.Terminate()
 	})
-	auth := setup.InstallAuthStub(t, "source:create", "source:view")
+	auth := setup.InstallAuthStub(t, "source:create", "source:view", "source:delete")
 
 	handle := fmt.Sprintf("acme-%d", sourceHandlerOrgCounter.Add(1))
 	env := &sourceHandlerEnv{db: testDB.DB, handle: handle, orgID: setup.TestOrgID(handle), auth: auth,
@@ -214,11 +214,15 @@ func TestSourceHandlersRefuseWhenCDSIsDisabled(t *testing.T) {
 	add := env.call(t, env.h.AddSource, http.MethodPost, env.auth.ValidToken, validBody, "")
 	get := env.call(t, env.h.GetSource, http.MethodGet, env.auth.ValidToken, "",
 		"3f6c2a1e-0000-4000-8000-000000000000")
+	list := env.call(t, env.h.GetAllSources, http.MethodGet, env.auth.ValidToken, "", "")
+	remove := env.call(t, env.h.DeleteSource, http.MethodDelete, env.auth.ValidToken, "",
+		"3f6c2a1e-0000-4000-8000-000000000000")
 
-	assert.Equal(t, http.StatusBadRequest, add.Code)
-	assert.Equal(t, "CDS-16001", errorCode(t, add))
-	assert.Equal(t, http.StatusBadRequest, get.Code)
-	assert.Equal(t, "CDS-16001", errorCode(t, get))
+	for name, recorder := range map[string]*httptest.ResponseRecorder{"add": add, "get": get, "list": list,
+		"delete": remove} {
+		assert.Equal(t, http.StatusBadRequest, recorder.Code, name)
+		assert.Equal(t, "CDS-16001", errorCode(t, recorder), name)
+	}
 }
 
 func TestSourceHandlersRequireAuthentication(t *testing.T) {
@@ -232,6 +236,8 @@ func TestSourceHandlersRequireAuthentication(t *testing.T) {
 	}{
 		{"add", env.h.AddSource, http.MethodPost, validBody},
 		{"get", env.h.GetSource, http.MethodGet, ""},
+		{"list", env.h.GetAllSources, http.MethodGet, ""},
+		{"delete", env.h.DeleteSource, http.MethodDelete, ""},
 	}
 	for _, tc := range calls {
 		t.Run(tc.name+" without a token", func(t *testing.T) {
@@ -243,4 +249,66 @@ func TestSourceHandlersRequireAuthentication(t *testing.T) {
 			assert.Equal(t, http.StatusForbidden, recorder.Code)
 		})
 	}
+}
+
+func TestGetAllSources(t *testing.T) {
+	env := newSourceHandlerEnv(t)
+	_, mobile := env.add(t)
+	webBody := `{"name":"Web App","type":"WEBHOOK","description":"Contacts","icon_url":"https://cdn.example.com/w.png"}`
+	recorder := env.call(t, env.h.AddSource, http.MethodPost, env.auth.ValidToken, webBody, "")
+	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
+	var web model.SourceCreated
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &web))
+
+	recorder = env.call(t, env.h.GetAllSources, http.MethodGet, env.auth.ValidToken, "", "")
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.Equal(t, "application/json", recorder.Header().Get("Content-Type"))
+	var items []map[string]any
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &items), "a plain array")
+	assert.Equal(t, []map[string]any{
+		{"source_id": web.SourceID, "name": "Web App", "type": "WEBHOOK", "description": "Contacts",
+			"icon_url": "https://cdn.example.com/w.png"},
+		{"source_id": mobile.SourceID, "name": "Mobile App", "type": "APPLICATION",
+			"description": "Events from the mobile apps"},
+	}, items, "newest first; only the summary fields; icon_url only when set")
+	assert.NotContains(t, recorder.Body.String(), "key_value")
+	assert.NotContains(t, recorder.Body.String(), mobile.APIKeys[0].KeyValue)
+}
+
+func TestGetAllSourcesEmpty(t *testing.T) {
+	env := newSourceHandlerEnv(t)
+
+	recorder := env.call(t, env.h.GetAllSources, http.MethodGet, env.auth.ValidToken, "", "")
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.Equal(t, "[]", strings.TrimSpace(recorder.Body.String()), "an empty array, not null")
+}
+
+func TestDeleteSource(t *testing.T) {
+	env := newSourceHandlerEnv(t)
+	_, created := env.add(t)
+
+	for _, attempt := range []string{"first", "second"} {
+		recorder := env.call(t, env.h.DeleteSource, http.MethodDelete, env.auth.ValidToken, "", created.SourceID)
+		assert.Equal(t, http.StatusNoContent, recorder.Code, attempt)
+		assert.Empty(t, recorder.Body.String(), attempt)
+		assert.Empty(t, recorder.Header().Get("Content-Type"), "no body, so no content type")
+	}
+
+	get := env.call(t, env.h.GetSource, http.MethodGet, env.auth.ValidToken, "", created.SourceID)
+	assert.Equal(t, http.StatusNotFound, get.Code)
+}
+
+func TestDeleteSourceRefusesAnIDThatIsNotAUUID(t *testing.T) {
+	env := newSourceHandlerEnv(t)
+	_, created := env.add(t)
+
+	for _, id := range []string{"abc", "3f6c2a1e", "3f6c2a1e0000400080000000000000000000"} {
+		recorder := env.call(t, env.h.DeleteSource, http.MethodDelete, env.auth.ValidToken, "", id)
+		assert.Equal(t, http.StatusBadRequest, recorder.Code, id)
+		assert.Equal(t, "CDS-18002", errorCode(t, recorder), id)
+	}
+	get := env.call(t, env.h.GetSource, http.MethodGet, env.auth.ValidToken, "", created.SourceID)
+	assert.Equal(t, http.StatusOK, get.Code, "nothing was deleted")
 }

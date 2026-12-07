@@ -41,10 +41,11 @@ func NewSourceService(mux *http.ServeMux) *SourceService {
 	}
 
 	const base = constants.APIBasePath + "/v1"
-	// writes an audit record for the POST - who created which source
+	// Writes are audited; reads are not. The ID of a new source is not in the path, so AddSource sets it.
 	s.mux.HandleFunc("POST "+base+"/sources", audit.Wrap(audit.SourceCreate, s.handler.AddSource))
-	// writes an audit record for the GET - who read which source
+	s.mux.HandleFunc("GET "+base+"/sources", s.handler.GetAllSources)
 	s.mux.HandleFunc("GET "+base+"/sources/{sourceId}", s.handler.GetSource)
+	s.mux.HandleFunc("DELETE "+base+"/sources/{sourceId}", audit.Wrap(audit.SourceDelete, s.handler.DeleteSource))
 
 	return s
 }

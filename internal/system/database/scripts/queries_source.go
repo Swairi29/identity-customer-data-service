@@ -38,3 +38,12 @@ var GetSource = newQuery("CDS-SRC-03",
 var GetSourcePermissions = newQuery("CDS-SRC-04",
 	`SELECT attribute, can_read, can_write FROM source_attribute_permissions
 	WHERE source_id = $1 ORDER BY attribute`)
+
+// GetAllSources returns the sources of an organization, newest first. source_id breaks a tie between two sources
+// created in the same microsecond, so the order is the same on every call and every database.
+var GetAllSources = newQuery("CDS-SRC-05",
+	`SELECT source_id, name, type, description, icon_url FROM sources
+	WHERE org_id = $1 ORDER BY created_at DESC, source_id`)
+
+// DeleteSource deletes a source of an organization. Its API keys and permissions go with it, by ON DELETE CASCADE.
+var DeleteSource = newQuery("CDS-SRC-06", `DELETE FROM sources WHERE source_id = $1 AND org_id = $2`)

@@ -145,7 +145,9 @@ func TestSourceRoutes(t *testing.T) {
 
 	requireRoutesRequireAuthentication(t, tenantRouter(service.Route), []route{
 		{http.MethodPost, "/sources"},
+		{http.MethodGet, "/sources"},
 		{http.MethodGet, "/sources/s-1"},
+		{http.MethodDelete, "/sources/s-1"},
 	})
 }
 

@@ -21,6 +21,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"sort"
 	"testing"
 	"time"
 
@@ -196,4 +197,121 @@ func TestGetSourcePermissions(t *testing.T) {
 		{Attribute: "traits.age", Read: true, Write: false},
 		{Attribute: "traits.tier", Read: true, Write: true},
 	}, permissions, "sorted by attribute")
+}
+
+// addPermission stores a schema attribute and a permission of the source on it. Nothing writes permissions until
+// the feature is implemented, so the rows are inserted directly.
+func addPermission(t *testing.T, db *sql.DB, sourceID, attributeID, attribute string) {
+	t.Helper()
+	_, err := db.Exec(`INSERT INTO profile_schema (attribute_id, scope, attribute_name, display_name, value_type,
+		merge_strategy, application_identifier, mutability, org_id)
+		VALUES (?, 'traits', ?, ?, 'string', 'overwrite', '', 'readWrite', ?)`,
+		attributeID, attribute, attribute, testOrgID)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO source_attribute_permissions (source_id, attribute, attribute_id, org_id, can_read,
+		can_write) VALUES (?, ?, ?, ?, 1, 0)`, sourceID, attribute, attributeID, testOrgID)
+	require.NoError(t, err)
+}
+
+// summaryOf is the list item of a stored source.
+func summaryOf(source model.SourceRecord) model.Source {
+	return model.Source{SourceID: source.SourceID, Name: source.Name, Type: source.Type,
+		Description: source.Description, IconURL: source.IconURL}
+}
+
+func TestGetAllSources(t *testing.T) {
+	newTestDB(t)
+	ctx := context.Background()
+	first := time.Date(2026, 11, 20, 8, 30, 0, 0, time.UTC)
+	added := make([]model.SourceRecord, 0, 3)
+	for i, name := range []string{"Oldest", "Middle", "Newest"} {
+		source := newSource(testOrgID, name)
+		source.CreatedAt = first.Add(time.Duration(i) * time.Hour)
+		source.UpdatedAt = source.CreatedAt
+		if name == "Middle" {
+			source.IconURL = "https://cdn.example.com/icon.png"
+		}
+		key, _ := newKey(t)
+		require.NoError(t, AddSource(ctx, source, key))
+		added = append(added, source)
+	}
+	key, _ := newKey(t)
+	require.NoError(t, AddSource(ctx, newSource("org-2", "Other"), key))
+
+	sources, err := GetAllSources(ctx, testOrgID)
+	require.NoError(t, err)
+	assert.Equal(t, []model.Source{summaryOf(added[2]), summaryOf(added[1]), summaryOf(added[0])}, sources,
+		"newest first, only this organization's, icon_url only where set")
+
+	none, err := GetAllSources(ctx, "org-3")
+	require.NoError(t, err)
+	assert.NotNil(t, none, "an empty list, not nil")
+	assert.Empty(t, none)
+}
+
+// TestGetAllSourcesTieBreak checks that sources created in the same microsecond come back in source_id order.
+func TestGetAllSourcesTieBreak(t *testing.T) {
+	newTestDB(t)
+	ctx := context.Background()
+	createdAt := time.Date(2026, 11, 20, 8, 30, 0, 0, time.UTC)
+	ids := make([]string, 0, 4)
+	for _, name := range []string{"A", "B", "C", "D"} {
+		source := newSource(testOrgID, name)
+		source.CreatedAt, source.UpdatedAt = createdAt, createdAt
+		key, _ := newKey(t)
+		require.NoError(t, AddSource(ctx, source, key))
+		ids = append(ids, source.SourceID)
+	}
+	sort.Strings(ids)
+
+	sources, err := GetAllSources(ctx, testOrgID)
+	require.NoError(t, err)
+	got := make([]string, 0, len(sources))
+	for _, source := range sources {
+		got = append(got, source.SourceID)
+	}
+	assert.Equal(t, ids, got)
+}
+
+// TestDeleteSourceCascades checks that one delete removes the source with its API keys and permissions, and
+// nothing of another source.
+func TestDeleteSourceCascades(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	key, _ := newKey(t)
+	require.NoError(t, AddSource(ctx, source, key))
+	addPermission(t, db, source.SourceID, "a-1", "traits.age")
+	other := newSource(testOrgID, "Web App")
+	otherKey, _ := newKey(t)
+	require.NoError(t, AddSource(ctx, other, otherKey))
+	addPermission(t, db, other.SourceID, "a-2", "traits.tier")
+
+	require.NoError(t, DeleteSource(ctx, source.SourceID, testOrgID))
+
+	got, err := GetSource(ctx, source.SourceID, testOrgID)
+	require.NoError(t, err)
+	assert.Nil(t, got, "the source is gone")
+	assert.Equal(t, 1, count(t, db, "sources"), "the other source stays")
+	assert.Equal(t, 1, count(t, db, "source_api_keys"), "the key of the deleted source is gone, the other stays")
+	assert.Equal(t, 1, count(t, db, "source_attribute_permissions"),
+		"the permission of the deleted source is gone, the other stays")
+	assert.Equal(t, 2, count(t, db, "profile_schema"), "the schema attributes are not touched")
+}
+
+func TestDeleteSourceIsIdempotentAndScoped(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	key, _ := newKey(t)
+	require.NoError(t, AddSource(ctx, source, key))
+
+	assert.NoError(t, DeleteSource(ctx, uuid.New().String(), testOrgID), "an unknown ID is not an error")
+	assert.NoError(t, DeleteSource(ctx, source.SourceID, "org-2"), "nor is another organization's source")
+	assert.Equal(t, 1, count(t, db, "sources"), "another organization cannot delete the source")
+	assert.Equal(t, 1, count(t, db, "source_api_keys"), "nor its key")
+
+	require.NoError(t, DeleteSource(ctx, source.SourceID, testOrgID))
+	assert.NoError(t, DeleteSource(ctx, source.SourceID, testOrgID), "a second delete is not an error")
+	assert.Zero(t, count(t, db, "sources"))
 }

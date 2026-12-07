@@ -145,6 +145,34 @@ func GetSource(ctx context.Context, sourceID, orgID string) (*model.SourceRecord
 	}, nil
 }
 
+// GetAllSources returns the sources of the organization, newest first, as the short summaries the list shows.
+// It returns an empty list, never nil, so the response is [] when there are none.
+func GetAllSources(ctx context.Context, orgID string) ([]model.Source, error) {
+	results, err := query(ctx, errors2.ListSources, "Failed to list the sources.", scripts.GetAllSources, orgID)
+	if err != nil {
+		return nil, err
+	}
+	sources := make([]model.Source, 0, len(results))
+	for _, row := range results {
+		sources = append(sources, model.Source{
+			SourceID:    rows.String(row, "source_id"),
+			Name:        rows.String(row, "name"),
+			Type:        model.SourceType(rows.String(row, "type")),
+			Description: rows.String(row, "description"),
+			IconURL:     rows.String(row, "icon_url"),
+		})
+	}
+	return sources, nil
+}
+
+// DeleteSource deletes a source of the organization. Its API keys and permissions are deleted by the same
+// statement (ON DELETE CASCADE), so no transaction is needed. Deleting a source that does not exist, or that
+// belongs to another organization, deletes nothing and is not an error.
+func DeleteSource(ctx context.Context, sourceID, orgID string) error {
+	_, err := query(ctx, errors2.DeleteSource, "Failed to delete the source.", scripts.DeleteSource, sourceID, orgID)
+	return err
+}
+
 // GetSourcePermissions returns the permissions of a source, sorted by attribute. It returns an empty list, never
 // nil, when the source has none, so a response shows "permissions": [].
 func GetSourcePermissions(ctx context.Context, sourceID string) ([]model.SourcePermission, error) {
