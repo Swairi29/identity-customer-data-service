@@ -24,13 +24,14 @@ import "time"
 
 // SourceRequest is the body of POST /sources. The handler decodes it with unknown fields rejected, as the
 // contract's additionalProperties: false asks. A required field that is missing arrives as an empty value and is
-// refused by the validation.
+// refused by the validation. The optional fields are Optional so that null, which the contract does not allow on
+// POST, can be told apart from leaving the field out.
 type SourceRequest struct {
-	Name        string             `json:"name"`
-	Type        SourceType         `json:"type"`
-	Description string             `json:"description"`
-	IconURL     string             `json:"icon_url,omitempty"`
-	Permissions []SourcePermission `json:"permissions,omitempty"`
+	Name        string                       `json:"name"`
+	Type        SourceType                   `json:"type"`
+	Description string                       `json:"description"`
+	IconURL     Optional[string]             `json:"icon_url,omitempty"`
+	Permissions Optional[[]SourcePermission] `json:"permissions,omitempty"`
 }
 
 // SourcePatch is the body of PATCH /sources/{sourceId}. Only the fields sent change. source_id, type, created_at

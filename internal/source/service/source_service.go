@@ -1,0 +1,139 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+// Package service holds the business rules of Sources: validation, IDs, timestamps, API keys, permission rules and
+// the child-organization block.
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+
+	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
+	"github.com/wso2/identity-customer-data-service/internal/organization/suborg"
+	"github.com/wso2/identity-customer-data-service/internal/source/apikey"
+	"github.com/wso2/identity-customer-data-service/internal/source/model"
+	"github.com/wso2/identity-customer-data-service/internal/source/store"
+	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
+)
+
+// SourceServiceInterface is what the handlers call.
+type SourceServiceInterface interface {
+	AddSource(ctx context.Context, org orgModel.Ref, req model.SourceRequest) (*model.SourceCreated, error)
+	GetSource(ctx context.Context, org orgModel.Ref, sourceID string) (*model.SourceDetails, error)
+}
+
+// SourceService is the default implementation.
+type SourceService struct{}
+
+// GetSourceService returns a new instance.
+func GetSourceService() SourceServiceInterface {
+	return &SourceService{}
+}
+
+// now is the time a source or a key is created, in UTC and cut to microseconds. The databases keep microseconds,
+// so the time in the response to a create is the same as the time a later read returns.
+func now() time.Time {
+	return time.Now().UTC().Truncate(time.Microsecond)
+}
+
+// AddSource creates a source with its first API key. A child organization cannot add one. The key value is in
+// the response and nowhere else: only its hash is stored.
+func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref,
+	req model.SourceRequest) (*model.SourceCreated, error) {
+	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
+		return nil, err
+	}
+	source, err := validateSourceRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
+	keyValue, keyHash, err := apikey.Generate()
+	if err != nil {
+		return nil, errors2.NewServerError(errors2.ErrorMessage{
+			Code:        errors2.SourceAPIKey.Code,
+			Message:     errors2.SourceAPIKey.Message,
+			Description: "Failed to generate the API key of a new source.",
+		}, err)
+	}
+	createdAt := now()
+	source.SourceID = uuid.New().String()
+	source.OrgID = org.ID
+	source.CreatedAt = createdAt
+	source.UpdatedAt = createdAt
+	key := store.KeyRecord{KeyID: uuid.New().String(), Hash: keyHash, CreatedAt: createdAt}
+
+	if err := store.AddSource(ctx, source, key); err != nil {
+		if errors.Is(err, store.ErrNameTaken) {
+			return nil, errors2.NewClientError(errors2.ErrorMessage{
+				Code:        errors2.SourceAlreadyExists.Code,
+				Message:     errors2.SourceAlreadyExists.Message,
+				Description: fmt.Sprintf("A source named '%s' already exists in this organization.", source.Name),
+			}, http.StatusConflict)
+		}
+		return nil, err
+	}
+
+	return &model.SourceCreated{
+		SourceID:      source.SourceID,
+		SourceDetails: detailsOf(source, []model.SourcePermission{}),
+		APIKeys:       []model.SourceAPIKeyEntry{{KeyID: key.KeyID, Latest: true, KeyValue: keyValue}},
+	}, nil
+}
+
+// GetSource returns a source of the organization with its permissions. A child organization sees only its own
+// sources: one of its parent is not found.
+func (s *SourceService) GetSource(ctx context.Context, org orgModel.Ref,
+	sourceID string) (*model.SourceDetails, error) {
+	source, err := store.GetSource(ctx, sourceID, org.ID)
+	if err != nil {
+		return nil, err
+	}
+	if source == nil {
+		return nil, errors2.NewClientError(errors2.ErrorMessage{
+			Code:        errors2.SourceNotFound.Code,
+			Message:     errors2.SourceNotFound.Message,
+			Description: fmt.Sprintf("No source with ID '%s' exists in organization '%s'.", sourceID, org.Handle),
+		}, http.StatusNotFound)
+	}
+	permissions, err := store.GetSourcePermissions(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	details := detailsOf(*source, permissions)
+	return &details, nil
+}
+
+// detailsOf builds the response details of a stored source.
+func detailsOf(source model.SourceRecord, permissions []model.SourcePermission) model.SourceDetails {
+	return model.SourceDetails{
+		Name:        source.Name,
+		Type:        source.Type,
+		Description: source.Description,
+		IconURL:     source.IconURL,
+		Permissions: permissions,
+		CreatedAt:   source.CreatedAt,
+		UpdatedAt:   source.UpdatedAt,
+	}
+}

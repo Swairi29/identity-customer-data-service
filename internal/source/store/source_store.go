@@ -1,0 +1,165 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+// Package store persists sources, their API keys and their attribute permissions.
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/wso2/identity-customer-data-service/internal/source/model"
+	"github.com/wso2/identity-customer-data-service/internal/system/database"
+	dbmodel "github.com/wso2/identity-customer-data-service/internal/system/database/model"
+	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
+	"github.com/wso2/identity-customer-data-service/internal/system/database/rows"
+	"github.com/wso2/identity-customer-data-service/internal/system/database/scripts"
+	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
+)
+
+// ErrNameTaken is returned when the organization already has a source with the name. The service turns it into
+// a conflict for the client.
+var ErrNameTaken = errors.New("the organization already has a source with this name")
+
+// KeyRecord is an API key as CDS stores it. It holds the hash of the key, never the key itself.
+type KeyRecord struct {
+	KeyID     string
+	Hash      string
+	CreatedAt time.Time
+}
+
+// serverError builds the error of a failed statement. The description is for the log; it never holds a key value
+// or a key hash.
+func serverError(message errors2.ErrorMessage, description string, err error) error {
+	return errors2.NewServerError(errors2.ErrorMessage{
+		Code:        message.Code,
+		Message:     message.Message,
+		Description: description,
+	}, err)
+}
+
+// query runs one statement outside a transaction.
+func query(ctx context.Context, message errors2.ErrorMessage, description string, q dbmodel.DBQuery,
+	args ...interface{}) ([]map[string]interface{}, error) {
+	dbClient, err := provider.NewDBProvider().GetDBClient()
+	if err != nil {
+		return nil, serverError(message, "Failed to get a database client for sources.", err)
+	}
+	defer func() { _ = dbClient.Close() }()
+
+	results, err := dbClient.ExecuteQueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, serverError(message, description, err)
+	}
+	return results, nil
+}
+
+// inTx runs the statements of fn in one transaction: all of them are kept, or none.
+func inTx(ctx context.Context, message errors2.ErrorMessage, description string,
+	fn func(tx *dbmodel.Tx) error) error {
+	dbClient, err := provider.NewDBProvider().GetDBClient()
+	if err != nil {
+		return serverError(message, "Failed to get a database client for sources.", err)
+	}
+	defer func() { _ = dbClient.Close() }()
+
+	tx, err := dbClient.BeginTxContext(ctx)
+	if err != nil {
+		return serverError(message, "Failed to start a transaction to "+description+".", err)
+	}
+	if err := fn(tx); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return serverError(message, "Failed to commit the transaction to "+description+".", err)
+	}
+	return nil
+}
+
+// nullable stores an empty string as SQL NULL, so a missing value is the same on every database. Oracle stores
+// an empty string as NULL anyway.
+func nullable(s string) interface{} {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// AddSource stores a source and its first API key in one transaction. When the organization already has a
+// source with the name, nothing is stored and ErrNameTaken is returned.
+func AddSource(ctx context.Context, source model.SourceRecord, key KeyRecord) error {
+	return inTx(ctx, errors2.AddSource, "add a source", func(tx *dbmodel.Tx) error {
+		if _, err := tx.ExecContext(ctx, scripts.InsertSource, source.SourceID, source.OrgID, source.Name,
+			string(source.Type), source.Description, nullable(source.IconURL), source.CreatedAt,
+			source.UpdatedAt); err != nil {
+			// The source_id is a new random UUID, so the only unique value the insert can repeat is the name.
+			if database.IsUniqueViolation(err) {
+				return ErrNameTaken
+			}
+			return serverError(errors2.AddSource, "Failed to store the source.", err)
+		}
+		if _, err := tx.ExecContext(ctx, scripts.InsertSourceAPIKey, key.KeyID, source.SourceID, source.OrgID,
+			key.Hash, key.CreatedAt); err != nil {
+			return serverError(errors2.SourceAPIKey, "Failed to store the API key of the source.", err)
+		}
+		return nil
+	})
+}
+
+// GetSource returns a source of the organization, or nil when it has none with this ID.
+func GetSource(ctx context.Context, sourceID, orgID string) (*model.SourceRecord, error) {
+	results, err := query(ctx, errors2.GetSource, "Failed to fetch the source.", scripts.GetSource, sourceID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if len(results) == 0 {
+		return nil, nil
+	}
+	row := results[0]
+	return &model.SourceRecord{
+		SourceID:    rows.String(row, "source_id"),
+		OrgID:       rows.String(row, "org_id"),
+		Name:        rows.String(row, "name"),
+		Type:        model.SourceType(rows.String(row, "type")),
+		Description: rows.String(row, "description"),
+		IconURL:     rows.String(row, "icon_url"),
+		CreatedAt:   rows.Time(row, "created_at").UTC(),
+		UpdatedAt:   rows.Time(row, "updated_at").UTC(),
+	}, nil
+}
+
+// GetSourcePermissions returns the permissions of a source, sorted by attribute. It returns an empty list, never
+// nil, when the source has none, so a response shows "permissions": [].
+func GetSourcePermissions(ctx context.Context, sourceID string) ([]model.SourcePermission, error) {
+	results, err := query(ctx, errors2.GetSource, "Failed to fetch the permissions of the source.",
+		scripts.GetSourcePermissions, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	permissions := make([]model.SourcePermission, 0, len(results))
+	for _, row := range results {
+		permissions = append(permissions, model.SourcePermission{
+			Attribute: rows.String(row, "attribute"),
+			Read:      rows.Bool(row, "can_read"),
+			Write:     rows.Bool(row, "can_write"),
+		})
+	}
+	return permissions, nil
+}

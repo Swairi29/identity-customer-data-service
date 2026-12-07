@@ -539,7 +539,7 @@ var (
 		Code:    errorPrefix + "17013",
 		Message: "Child organization is read-only.",
 		Description: "A child organization cannot change the profile schema, the unification rules, the consent " +
-			"categories, the sharing policies, or the configuration.",
+			"categories, the sharing policies, the sources, or the configuration.",
 	}
 
 	InheritedAttributeReadOnly = ErrorMessage{
