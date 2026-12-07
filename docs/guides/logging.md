@@ -230,6 +230,12 @@ Consent, configuration, identity resolution, and organizations:
 | `organization_access_policy.<action>` | `/organizations/access-policies` | |
 | `service_credentials.sync` | `POST /service-credentials/sync` | |
 
+Sources:
+
+| Event | Operation | Details |
+|---|---|---|
+| `source.create` | `POST /sources` | |
+
 ## For developers
 
 The framework is in `internal/system`:

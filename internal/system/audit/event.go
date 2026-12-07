@@ -49,6 +49,7 @@ const (
 	TargetOrganizationTree             = "organization_tree"
 	TargetOrganizationAccessPolicy     = "organization_access_policy"
 	TargetServiceCredentials           = "service_credentials"
+	TargetSource                       = "source"
 )
 
 // Event describes one audited operation. Its name is always "<target type>.<action>", so the name
@@ -139,4 +140,7 @@ var (
 
 	// Service credentials.
 	ServiceCredentialsSync = Event{TargetType: TargetServiceCredentials, Action: ActionSync}
+
+	// Sources. The ID of a new source is not in the path, so the handler sets it with SetTargetID.
+	SourceCreate = Event{TargetType: TargetSource, Action: ActionCreate}
 )

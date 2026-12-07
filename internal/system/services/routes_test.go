@@ -139,6 +139,16 @@ func TestConsentCategoryRoutes(t *testing.T) {
 	})
 }
 
+func TestSourceRoutes(t *testing.T) {
+	setUp(t)
+	service := NewSourceService(http.NewServeMux())
+
+	requireRoutesRequireAuthentication(t, tenantRouter(service.Route), []route{
+		{http.MethodPost, "/sources"},
+		{http.MethodGet, "/sources/s-1"},
+	})
+}
+
 func TestAdminConfigRoutes(t *testing.T) {
 	setUp(t)
 	service := NewAdminConfigService(http.NewServeMux())
