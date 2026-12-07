@@ -127,6 +127,8 @@ func AllQueries() map[string]model.DBQuery {
 		"GetSourcePermissions": GetSourcePermissions,
 		"GetAllSources":        GetAllSources,
 		"DeleteSource":         DeleteSource,
+		"LockSource":           LockSource,
+		"UpdateSource":         UpdateSource,
 
 		// Templates the stores complete at runtime.
 		"InsertIdentityClaimsForProfileSchema":      InsertIdentityClaimsForProfileSchema,

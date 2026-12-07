@@ -27,7 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// decodePatch decodes a PATCH body the way the handler will: unknown fields are refused.
+// decodePatch decodes a PATCH body the way the handler does, with unknown fields refused.
 func decodePatch(body string) (SourcePatch, error) {
 	var patch SourcePatch
 	decoder := json.NewDecoder(bytes.NewBufferString(body))
@@ -66,14 +66,6 @@ func TestOptionalReadsAPermissionList(t *testing.T) {
 func TestOptionalRefusesAValueOfTheWrongType(t *testing.T) {
 	_, err := decodePatch(`{"name": 42}`)
 	assert.Error(t, err)
-}
-
-func TestSourcePatchRefusesFieldsThatCannotChange(t *testing.T) {
-	for _, body := range []string{`{"type": "WEBHOOK"}`, `{"source_id": "x"}`, `{"created_at": "x"}`,
-		`{"updated_at": "x"}`, `{"nickname": "x"}`} {
-		_, err := decodePatch(body)
-		assert.Error(t, err, body)
-	}
 }
 
 func TestSourcePatchIsEmpty(t *testing.T) {

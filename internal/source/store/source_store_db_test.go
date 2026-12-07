@@ -22,6 +22,7 @@ import (
 	"context"
 	"database/sql"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,7 +38,10 @@ import (
 	"github.com/wso2/identity-customer-data-service/test/setup"
 )
 
-const testOrgID = "org-1"
+const (
+	testOrgID   = "org-1"
+	testIconURL = "https://cdn.example.com/icon.png"
+)
 
 // Setup helpers
 // newTestDB gives the test a fresh SQLite database with the CDS schema.
@@ -88,7 +92,7 @@ func TestAddAndGetSource(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
 	source := newSource(testOrgID, "Mobile App")
-	source.IconURL = "https://cdn.example.com/icon.png"
+	source.IconURL = testIconURL
 	key, value := newKey(t)
 
 	require.NoError(t, AddSource(ctx, source, key))
@@ -178,18 +182,9 @@ func TestGetSourcePermissions(t *testing.T) {
 	assert.NotNil(t, permissions, "an empty list, not nil")
 	assert.Empty(t, permissions)
 
-	// Noy written yet, so the rows are inserted here, with their schema attributes.
-	for _, attr := range []struct{ id, name string }{{"a-2", "traits.tier"}, {"a-1", "traits.age"}} {
-		_, err := db.Exec(`INSERT INTO profile_schema (attribute_id, scope, attribute_name, display_name, value_type,
-			merge_strategy, application_identifier, mutability, org_id)
-			VALUES (?, 'traits', ?, ?, 'string', 'overwrite', '', 'readWrite', ?)`,
-			attr.id, attr.name, attr.name, testOrgID)
-		require.NoError(t, err)
-	}
-	_, err = db.Exec(`INSERT INTO source_attribute_permissions (source_id, attribute, attribute_id, org_id, can_read,
-		can_write) VALUES (?, 'traits.tier', 'a-2', ?, 1, 1), (?, 'traits.age', 'a-1', ?, 1, 0)`,
-		source.SourceID, testOrgID, source.SourceID, testOrgID)
-	require.NoError(t, err)
+	// Inserted out of order, to show the read sorts them.
+	addPermission(t, db, source.SourceID, "a-2", "traits.tier", true)
+	addPermission(t, db, source.SourceID, "a-1", "traits.age", false)
 
 	permissions, err = GetSourcePermissions(ctx, source.SourceID)
 	require.NoError(t, err)
@@ -199,9 +194,9 @@ func TestGetSourcePermissions(t *testing.T) {
 	}, permissions, "sorted by attribute")
 }
 
-// addPermission stores a schema attribute and a permission of the source on it. Nothing writes permissions until
-// the feature is implemented, so the rows are inserted directly.
-func addPermission(t *testing.T, db *sql.DB, sourceID, attributeID, attribute string) {
+// addPermission stores a schema attribute and a read permission of the source on it, with write as given. Nothing
+// writes permissions until the feature is implemented, so the rows are inserted directly.
+func addPermission(t *testing.T, db *sql.DB, sourceID, attributeID, attribute string, write bool) {
 	t.Helper()
 	_, err := db.Exec(`INSERT INTO profile_schema (attribute_id, scope, attribute_name, display_name, value_type,
 		merge_strategy, application_identifier, mutability, org_id)
@@ -209,7 +204,7 @@ func addPermission(t *testing.T, db *sql.DB, sourceID, attributeID, attribute st
 		attributeID, attribute, attribute, testOrgID)
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO source_attribute_permissions (source_id, attribute, attribute_id, org_id, can_read,
-		can_write) VALUES (?, ?, ?, ?, 1, 0)`, sourceID, attribute, attributeID, testOrgID)
+		can_write) VALUES (?, ?, ?, ?, ?, ?)`, sourceID, attribute, attributeID, testOrgID, true, write)
 	require.NoError(t, err)
 }
 
@@ -229,7 +224,7 @@ func TestGetAllSources(t *testing.T) {
 		source.CreatedAt = first.Add(time.Duration(i) * time.Hour)
 		source.UpdatedAt = source.CreatedAt
 		if name == "Middle" {
-			source.IconURL = "https://cdn.example.com/icon.png"
+			source.IconURL = testIconURL
 		}
 		key, _ := newKey(t)
 		require.NoError(t, AddSource(ctx, source, key))
@@ -281,11 +276,11 @@ func TestDeleteSourceCascades(t *testing.T) {
 	source := newSource(testOrgID, "Mobile App")
 	key, _ := newKey(t)
 	require.NoError(t, AddSource(ctx, source, key))
-	addPermission(t, db, source.SourceID, "a-1", "traits.age")
+	addPermission(t, db, source.SourceID, "a-1", "traits.age", false)
 	other := newSource(testOrgID, "Web App")
 	otherKey, _ := newKey(t)
 	require.NoError(t, AddSource(ctx, other, otherKey))
-	addPermission(t, db, other.SourceID, "a-2", "traits.tier")
+	addPermission(t, db, other.SourceID, "a-2", "traits.tier", false)
 
 	require.NoError(t, DeleteSource(ctx, source.SourceID, testOrgID))
 
@@ -314,4 +309,147 @@ func TestDeleteSourceIsIdempotentAndScoped(t *testing.T) {
 	require.NoError(t, DeleteSource(ctx, source.SourceID, testOrgID))
 	assert.NoError(t, DeleteSource(ctx, source.SourceID, testOrgID), "a second delete is not an error")
 	assert.Zero(t, count(t, db, "sources"))
+}
+
+// addSourceWithKey stores a source with one key and returns the key's ID.
+func addSourceWithKey(t *testing.T, source model.SourceRecord) string {
+	t.Helper()
+	key, _ := newKey(t)
+	require.NoError(t, AddSource(context.Background(), source, key))
+	return key.KeyID
+}
+
+// update changes
+func TestUpdateSource(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	source.IconURL = testIconURL
+	keyID := addSourceWithKey(t, source)
+	later := source.UpdatedAt.Add(time.Minute)
+
+	updated, err := UpdateSource(ctx, source.SourceID, testOrgID, func(r *model.SourceRecord) {
+		r.Name = "Mobile App v2"
+		r.UpdatedAt = later
+	})
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+
+	want := source
+	want.Name = "Mobile App v2"
+	want.UpdatedAt = later
+	assert.Equal(t, want, *updated, "only the name and updated_at change")
+
+	stored, err := GetSource(ctx, source.SourceID, testOrgID)
+	require.NoError(t, err)
+	assert.Equal(t, want, *stored, "what is returned is what is stored")
+
+	var storedKeyID string
+	require.NoError(t, db.QueryRow("SELECT key_id FROM source_api_keys WHERE source_id = ?", source.SourceID).
+		Scan(&storedKeyID))
+	assert.Equal(t, keyID, storedKeyID, "the key is not touched")
+}
+
+func TestUpdateSourceRemovesTheIcon(t *testing.T) {
+	db := newTestDB(t)
+	source := newSource(testOrgID, "Mobile App")
+	source.IconURL = testIconURL
+	addSourceWithKey(t, source)
+
+	_, err := UpdateSource(context.Background(), source.SourceID, testOrgID, func(r *model.SourceRecord) {
+		r.IconURL = ""
+	})
+	require.NoError(t, err)
+
+	var icon sql.NullString
+	require.NoError(t, db.QueryRow("SELECT icon_url FROM sources WHERE source_id = ?", source.SourceID).Scan(&icon))
+	assert.False(t, icon.Valid, "a removed icon is stored as NULL")
+}
+
+func TestUpdateSourceNotFound(t *testing.T) {
+	newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	addSourceWithKey(t, source)
+
+	called := false
+	change := func(r *model.SourceRecord) {
+		called = true
+		r.Name = "Changed"
+	}
+
+	got, err := UpdateSource(ctx, uuid.New().String(), testOrgID, change)
+	require.NoError(t, err)
+	assert.Nil(t, got, "an unknown ID is not found")
+
+	got, err = UpdateSource(ctx, source.SourceID, "org-2", change)
+	require.NoError(t, err)
+	assert.Nil(t, got, "another organization's source is not found")
+
+	assert.False(t, called, "change is not called when there is no source")
+	stored, err := GetSource(ctx, source.SourceID, testOrgID)
+	require.NoError(t, err)
+	assert.Equal(t, source, *stored, "the source is not changed")
+}
+
+func TestUpdateSourceNameTaken(t *testing.T) {
+	newTestDB(t)
+	ctx := context.Background()
+	taken := newSource(testOrgID, "Web App")
+	source := newSource(testOrgID, "Mobile App")
+	addSourceWithKey(t, taken)
+	addSourceWithKey(t, source)
+
+	_, err := UpdateSource(ctx, source.SourceID, testOrgID, func(r *model.SourceRecord) {
+		r.Name = "Web App"
+		r.Description = "Changed too"
+		r.UpdatedAt = r.UpdatedAt.Add(time.Minute)
+	})
+	assert.ErrorIs(t, err, ErrNameTaken)
+
+	stored, err := GetSource(ctx, source.SourceID, testOrgID)
+	require.NoError(t, err)
+	assert.Equal(t, source, *stored, "nothing is changed, not even the other fields or updated_at")
+
+	updated, err := UpdateSource(ctx, source.SourceID, testOrgID, func(r *model.SourceRecord) { r.Name = "web app" })
+	require.NoError(t, err)
+	assert.Equal(t, "web app", updated.Name, "names are case-sensitive")
+
+	updated, err = UpdateSource(ctx, source.SourceID, testOrgID, func(r *model.SourceRecord) { r.Name = "web app" })
+	require.NoError(t, err)
+	assert.Equal(t, "web app", updated.Name, "a source may keep its own name")
+}
+
+// TestUpdateSourceLosesNoChange runs many updates of the same source at once. Each one adds a character to the
+// description it read. Without the lock, two updates could read the same description and one addition would be
+// lost; with it, every addition is kept.
+func TestUpdateSourceLosesNoChange(t *testing.T) {
+	newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	source.Description = "x"
+	addSourceWithKey(t, source)
+
+	const updates = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, updates)
+	for range updates {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := UpdateSource(ctx, source.SourceID, testOrgID, func(r *model.SourceRecord) {
+				r.Description += "x"
+			})
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	stored, err := GetSource(ctx, source.SourceID, testOrgID)
+	require.NoError(t, err)
+	assert.Len(t, stored.Description, 1+updates, "every update is kept")
 }

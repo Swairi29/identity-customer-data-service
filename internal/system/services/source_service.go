@@ -45,6 +45,7 @@ func NewSourceService(mux *http.ServeMux) *SourceService {
 	s.mux.HandleFunc("POST "+base+"/sources", audit.Wrap(audit.SourceCreate, s.handler.AddSource))
 	s.mux.HandleFunc("GET "+base+"/sources", s.handler.GetAllSources)
 	s.mux.HandleFunc("GET "+base+"/sources/{sourceId}", s.handler.GetSource)
+	s.mux.HandleFunc("PATCH "+base+"/sources/{sourceId}", audit.Wrap(audit.SourceUpdate, s.handler.PatchSource))
 	s.mux.HandleFunc("DELETE "+base+"/sources/{sourceId}", audit.Wrap(audit.SourceDelete, s.handler.DeleteSource))
 
 	return s

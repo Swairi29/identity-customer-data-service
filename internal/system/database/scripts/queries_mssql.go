@@ -294,4 +294,7 @@ var mssqlStatements = map[string]string{
 	"CDS-JOB-06": `SELECT ` + backgroundJobColumns + ` FROM background_jobs WITH (UPDLOCK, ROWLOCK)
 		WHERE job_id = $1`,
 	"CDS-JOB-12": `SELECT CASE WHEN OBJECT_ID(N'dbo.background_jobs', N'U') IS NULL THEN 0 ELSE 1 END AS present`,
+
+	"CDS-SRC-07": `SELECT source_id, org_id, name, type, description, icon_url, created_at, updated_at
+		FROM sources WITH (UPDLOCK, ROWLOCK) WHERE source_id = $1 AND org_id = $2`,
 }

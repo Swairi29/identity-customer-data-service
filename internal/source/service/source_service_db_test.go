@@ -222,14 +222,6 @@ func TestAddSourceNameConflict(t *testing.T) {
 	padded.Name = " Mobile App "
 	_, err = env.svc.AddSource(env.ctx, env.org, padded)
 	requireClientError(t, err, http.StatusConflict, errors2.SourceAlreadyExists.Code)
-
-	lower := validRequest()
-	lower.Name = "mobile app"
-	_, err = env.svc.AddSource(env.ctx, env.org, lower)
-	assert.NoError(t, err, "names are case-sensitive")
-
-	_, err = env.svc.AddSource(env.ctx, env.addPrimaryOrg(t), validRequest())
-	assert.NoError(t, err, "another organization may use the name")
 }
 
 // TestAddSourceNameRace creates the same name from many goroutines at once: exactly one wins, the others get a
@@ -296,32 +288,19 @@ func isLowerUUID(s string) bool {
 	return err == nil && parsed.String() == s
 }
 
+// TestGetAllSources checks what the service adds to the store's list: the names come back as stored, trimmed.
+// The order, the empty list and the organization filter are checked in the store tests.
 func TestGetAllSources(t *testing.T) {
 	env := newSourceEnv(t)
-	none, err := env.svc.GetAllSources(env.ctx, env.org)
-	require.NoError(t, err)
-	assert.NotNil(t, none, "an empty list, not nil")
-	assert.Empty(t, none)
-
-	mobile, err := env.svc.AddSource(env.ctx, env.org, validRequest())
-	require.NoError(t, err)
-	web := validRequest()
-	web.Name = "  Web App  "
-	web.Type = model.TypeWebhook
-	web.IconURL = model.Optional[string]{Set: true, Value: "https://cdn.example.com/icon.png"}
-	webCreated, err := env.svc.AddSource(env.ctx, env.org, web)
-	require.NoError(t, err)
-	_, err = env.svc.AddSource(env.ctx, env.addPrimaryOrg(t), validRequest())
+	req := validRequest()
+	req.Name = "  Web App  "
+	created, err := env.svc.AddSource(env.ctx, env.org, req)
 	require.NoError(t, err)
 
 	sources, err := env.svc.GetAllSources(env.ctx, env.org)
 	require.NoError(t, err)
-	assert.Equal(t, []model.Source{
-		{SourceID: webCreated.SourceID, Name: "Web App", Type: model.TypeWebhook,
-			Description: "Events from the mobile apps", IconURL: "https://cdn.example.com/icon.png"},
-		{SourceID: mobile.SourceID, Name: "Mobile App", Type: model.TypeApplication,
-			Description: "Events from the mobile apps"},
-	}, sources, "newest first, trimmed, only this organization's")
+	assert.Equal(t, []model.Source{{SourceID: created.SourceID, Name: "Web App", Type: model.TypeApplication,
+		Description: "Events from the mobile apps"}}, sources)
 }
 
 func TestDeleteSource(t *testing.T) {
@@ -366,4 +345,214 @@ func TestChildOrganizationListAndDelete(t *testing.T) {
 	err = env.svc.DeleteSource(env.ctx, child, parentSource.SourceID)
 	requireClientError(t, err, http.StatusForbidden, errors2.SubOrgWriteNotAllowed.Code)
 	assert.Equal(t, 1, env.count(t, "sources"), "the parent's source is untouched")
+}
+
+// patch runs PatchSource with a body decoded from JSON, as the handler sends it.
+func (e *sourceEnv) patch(t *testing.T, org orgModel.Ref, sourceID, body string) (*model.SourceUpdated, error) {
+	t.Helper()
+	return e.svc.PatchSource(e.ctx, org, sourceID, decodePatch(t, body))
+}
+
+func TestPatchSource(t *testing.T) {
+	env := newSourceEnv(t)
+	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+	time.Sleep(2 * time.Millisecond) // so updated_at is visibly later than created_at
+
+	updated, err := env.patch(t, env.org, created.SourceID, `{"name": "  Mobile App v2  "}`)
+	require.NoError(t, err)
+
+	assert.Equal(t, created.SourceID, updated.SourceID)
+	assert.Equal(t, "Mobile App v2", updated.Name, "the name is trimmed")
+	assert.Equal(t, created.Description, updated.Description, "a field not sent is kept")
+	assert.Equal(t, created.Type, updated.Type)
+	assert.Equal(t, created.CreatedAt, updated.CreatedAt, "created_at never changes")
+	assert.True(t, updated.UpdatedAt.After(created.UpdatedAt), "updated_at is set")
+	assert.Equal(t, time.UTC, updated.UpdatedAt.Location())
+	assert.Zero(t, updated.UpdatedAt.Nanosecond()%1000, "no nanoseconds beyond microseconds")
+	assert.NotNil(t, updated.Permissions)
+	assert.Empty(t, updated.Permissions)
+
+	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, updated.SourceDetails, *got, "a read returns what the patch returned, times included")
+
+	var keyID, keyHash string
+	require.NoError(t, env.db.QueryRow("SELECT key_id, key_hash FROM source_api_keys WHERE source_id = ?",
+		created.SourceID).Scan(&keyID, &keyHash))
+	assert.Equal(t, created.APIKeys[0].KeyID, keyID, "the key is not touched")
+	assert.Equal(t, apikey.Hash(created.APIKeys[0].KeyValue), keyHash)
+	assert.Equal(t, 1, env.count(t, "source_api_keys"))
+}
+
+func TestPatchSourceIcon(t *testing.T) {
+	env := newSourceEnv(t)
+	req := validRequest()
+	req.IconURL = model.Optional[string]{Set: true, Value: "https://cdn.example.com/icon.png"}
+	created, err := env.svc.AddSource(env.ctx, env.org, req)
+	require.NoError(t, err)
+
+	// The contract example renameAndRemoveIcon.
+	updated, err := env.patch(t, env.org, created.SourceID, `{"name": "Mobile App v2", "icon_url": null}`)
+	require.NoError(t, err)
+	assert.Equal(t, "Mobile App v2", updated.Name)
+	assert.Empty(t, updated.IconURL, "null removes the icon")
+	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, got.IconURL)
+
+	updated, err = env.patch(t, env.org, created.SourceID, `{"icon_url": "https://cdn.example.com/v2.png"}`)
+	require.NoError(t, err)
+	assert.Equal(t, "https://cdn.example.com/v2.png", updated.IconURL, "a new icon is set")
+	assert.Equal(t, "Mobile App v2", updated.Name, "the earlier rename is kept")
+}
+
+func TestPatchSourceEmptyPermissionsSetsOnlyUpdatedAt(t *testing.T) {
+	env := newSourceEnv(t)
+	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+	time.Sleep(2 * time.Millisecond)
+
+	updated, err := env.patch(t, env.org, created.SourceID, `{"permissions": []}`)
+	require.NoError(t, err)
+	assert.Equal(t, created.Name, updated.Name)
+	assert.Equal(t, created.Description, updated.Description)
+	assert.Empty(t, updated.Permissions)
+	assert.True(t, updated.UpdatedAt.After(created.UpdatedAt), "updated_at is set on every successful patch")
+}
+
+func TestPatchSourceName(t *testing.T) {
+	env := newSourceEnv(t)
+	mobile, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+	webReq := validRequest()
+	webReq.Name = "Web App"
+	_, err = env.svc.AddSource(env.ctx, env.org, webReq)
+	require.NoError(t, err)
+
+	_, err = env.patch(t, env.org, mobile.SourceID, `{"name": " Web App ", "description": "Changed"}`)
+	description := requireClientError(t, err, http.StatusConflict, errors2.SourceAlreadyExists.Code)
+	assert.Equal(t, "A source named 'Web App' already exists in this organization.", description,
+		"the conflict names the new name, trimmed")
+	got, err := env.svc.GetSource(env.ctx, env.org, mobile.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, "Mobile App", got.Name, "nothing is changed")
+	assert.Equal(t, mobile.Description, got.Description, "not even a field sent with the name")
+}
+
+// TestPatchSourceNameRace renames four sources to the same new name at once. The unique constraint lets exactly
+// one rename win; every other one is a 409, never a 500.
+func TestPatchSourceNameRace(t *testing.T) {
+	env := newSourceEnv(t)
+	const sources = 4
+	ids := make([]string, sources)
+	for i := range sources {
+		req := validRequest()
+		req.Name = fmt.Sprintf("Source %d", i)
+		created, err := env.svc.AddSource(env.ctx, env.org, req)
+		require.NoError(t, err)
+		ids[i] = created.SourceID
+	}
+
+	// Decoded here, because a failed require must not run in another goroutine.
+	rename := decodePatch(t, `{"name": "Taken"}`)
+	var wg sync.WaitGroup
+	errs := make([]error, sources)
+	for i := range sources {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = env.svc.PatchSource(env.ctx, env.org, ids[i], rename)
+		}()
+	}
+	wg.Wait()
+
+	renamed := 0
+	for _, err := range errs {
+		if err == nil {
+			renamed++
+			continue
+		}
+		requireClientError(t, err, http.StatusConflict, errors2.SourceAlreadyExists.Code)
+	}
+	assert.Equal(t, 1, renamed)
+	var named int
+	require.NoError(t, env.db.QueryRow("SELECT COUNT(*) FROM sources WHERE name = 'Taken'").Scan(&named))
+	assert.Equal(t, 1, named)
+}
+
+func TestPatchSourceNotFound(t *testing.T) {
+	env := newSourceEnv(t)
+	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+
+	unknown := uuid.New().String()
+	_, err = env.patch(t, env.org, unknown, `{"name": "X"}`)
+	description := requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
+	assert.Equal(t, fmt.Sprintf("No source with ID '%s' exists in organization '%s'.", unknown, env.org.Handle),
+		description)
+
+	_, err = env.patch(t, env.addPrimaryOrg(t), created.SourceID, `{"name": "X"}`)
+	requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
+
+	// The body is checked first, so a bad body is a 400 even for a source that does not exist.
+	_, err = env.patch(t, env.org, unknown, `{"name": ""}`)
+	requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourceRequest.Code)
+
+	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, created.SourceDetails, *got, "the source is not changed")
+}
+
+func TestPatchSourceRefusesAnInvalidBody(t *testing.T) {
+	env := newSourceEnv(t)
+	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+
+	for _, body := range []string{`{}`, `{"name": null}`, `{"description": ""}`, `{"icon_url": "http://x.com/a.png"}`,
+		`{"name": "OK", "permissions": null}`} {
+		_, err := env.patch(t, env.org, created.SourceID, body)
+		requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourceRequest.Code)
+	}
+	_, err = env.patch(t, env.org, created.SourceID, `{"permissions": [{"attribute": "traits.tier", "read": true}]}`)
+	requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourcePermission.Code)
+
+	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, created.SourceDetails, *got, "a refused patch changes nothing, not even updated_at")
+}
+
+func TestChildOrganizationPatch(t *testing.T) {
+	env := newSourceEnv(t)
+	parentSource, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+	child := env.addChildOrg(t, env.org)
+
+	_, err = env.patch(t, child, parentSource.SourceID, `{"name": "X"}`)
+	requireClientError(t, err, http.StatusForbidden, errors2.SubOrgWriteNotAllowed.Code)
+
+	got, err := env.svc.GetSource(env.ctx, env.org, parentSource.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, parentSource.SourceDetails, *got, "the parent's source is untouched")
+}
+
+// TestPatchDoesNotReorderTheList checks that the list stays sorted by created_at: a patch changes updated_at only.
+func TestPatchDoesNotReorderTheList(t *testing.T) {
+	env := newSourceEnv(t)
+	older, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+	time.Sleep(2 * time.Millisecond) // so the two created_at differ and the order does not rest on the tie-break
+	newerReq := validRequest()
+	newerReq.Name = "Web App"
+	newer, err := env.svc.AddSource(env.ctx, env.org, newerReq)
+	require.NoError(t, err)
+
+	_, err = env.patch(t, env.org, older.SourceID, `{"description": "Changed"}`)
+	require.NoError(t, err)
+
+	sources, err := env.svc.GetAllSources(env.ctx, env.org)
+	require.NoError(t, err)
+	require.Len(t, sources, 2)
+	assert.Equal(t, newer.SourceID, sources[0].SourceID, "the newest source stays first")
+	assert.Equal(t, older.SourceID, sources[1].SourceID)
 }

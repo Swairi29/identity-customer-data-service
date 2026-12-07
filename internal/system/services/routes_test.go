@@ -147,6 +147,7 @@ func TestSourceRoutes(t *testing.T) {
 		{http.MethodPost, "/sources"},
 		{http.MethodGet, "/sources"},
 		{http.MethodGet, "/sources/s-1"},
+		{http.MethodPatch, "/sources/s-1"},
 		{http.MethodDelete, "/sources/s-1"},
 	})
 }

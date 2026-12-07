@@ -47,3 +47,18 @@ var GetAllSources = newQuery("CDS-SRC-05",
 
 // DeleteSource deletes a source of an organization. Its API keys and permissions go with it, by ON DELETE CASCADE.
 var DeleteSource = newQuery("CDS-SRC-06", `DELETE FROM sources WHERE source_id = $1 AND org_id = $2`)
+
+// LockSource reads a source of an organization and locks its row until the transaction ends, so two changes of the
+// same source wait for each other. The inbuilt database takes its write lock when the transaction begins, so it
+// needs no row lock. SQL Server takes the lock with a table hint, in queries_mssql.go.
+var LockSource = newQuery("CDS-SRC-07",
+	`SELECT source_id, org_id, name, type, description, icon_url, created_at, updated_at
+	FROM sources WHERE source_id = $1 AND org_id = $2
+	FOR UPDATE`,
+	`SELECT source_id, org_id, name, type, description, icon_url, created_at, updated_at
+	FROM sources WHERE source_id = $1 AND org_id = $2`)
+
+// UpdateSource writes the fields of a source that a PATCH can change. source_id, type and created_at never change.
+var UpdateSource = newQuery("CDS-SRC-08",
+	`UPDATE sources SET name = $1, description = $2, icon_url = $3, updated_at = $4
+	WHERE source_id = $5 AND org_id = $6`)

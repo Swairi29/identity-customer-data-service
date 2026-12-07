@@ -43,6 +43,8 @@ type SourceServiceInterface interface {
 	GetSource(ctx context.Context, org orgModel.Ref, sourceID string) (*model.SourceDetails, error)
 	GetAllSources(ctx context.Context, org orgModel.Ref) ([]model.Source, error)
 	DeleteSource(ctx context.Context, org orgModel.Ref, sourceID string) error
+	PatchSource(ctx context.Context, org orgModel.Ref, sourceID string,
+		patch model.SourcePatch) (*model.SourceUpdated, error)
 }
 
 // SourceService is the default implementation.
@@ -88,11 +90,7 @@ func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref,
 
 	if err := store.AddSource(ctx, source, key); err != nil {
 		if errors.Is(err, store.ErrNameTaken) {
-			return nil, errors2.NewClientError(errors2.ErrorMessage{
-				Code:        errors2.SourceAlreadyExists.Code,
-				Message:     errors2.SourceAlreadyExists.Message,
-				Description: fmt.Sprintf("A source named '%s' already exists in this organization.", source.Name),
-			}, http.StatusConflict)
+			return nil, nameTaken(source.Name)
 		}
 		return nil, err
 	}
@@ -113,11 +111,7 @@ func (s *SourceService) GetSource(ctx context.Context, org orgModel.Ref,
 		return nil, err
 	}
 	if source == nil {
-		return nil, errors2.NewClientError(errors2.ErrorMessage{
-			Code:        errors2.SourceNotFound.Code,
-			Message:     errors2.SourceNotFound.Message,
-			Description: fmt.Sprintf("No source with ID '%s' exists in organization '%s'.", sourceID, org.Handle),
-		}, http.StatusNotFound)
+		return nil, sourceNotFound(org, sourceID)
 	}
 	permissions, err := store.GetSourcePermissions(ctx, sourceID)
 	if err != nil {
@@ -141,6 +135,70 @@ func (s *SourceService) DeleteSource(ctx context.Context, org orgModel.Ref, sour
 		return err
 	}
 	return store.DeleteSource(ctx, sourceID, org.ID)
+}
+
+// PatchSource changes the fields of a source that the patch sends, in one transaction, and returns the whole
+// source. A child organization cannot change one. updated_at is set on every successful patch; source_id, type,
+// created_at and the API keys never change. The body is checked before the source is looked up, so a bad body is
+// a 400 even for a source that does not exist.
+func (s *SourceService) PatchSource(ctx context.Context, org orgModel.Ref, sourceID string,
+	patch model.SourcePatch) (*model.SourceUpdated, error) {
+	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
+		return nil, err
+	}
+	changes, err := validatePatch(patch)
+	if err != nil {
+		return nil, err
+	}
+
+	updatedAt := now()
+	source, err := store.UpdateSource(ctx, sourceID, org.ID, func(source *model.SourceRecord) {
+		if changes.Name != nil {
+			source.Name = *changes.Name
+		}
+		if changes.Description != nil {
+			source.Description = *changes.Description
+		}
+		if changes.IconURL != nil {
+			source.IconURL = *changes.IconURL
+		}
+		source.UpdatedAt = updatedAt
+	})
+	if err != nil {
+		// Only a new name can clash: a source that keeps its name writes back a name no other source has.
+		if errors.Is(err, store.ErrNameTaken) {
+			return nil, nameTaken(*changes.Name)
+		}
+		return nil, err
+	}
+	if source == nil {
+		return nil, sourceNotFound(org, sourceID)
+	}
+
+	permissions, err := store.GetSourcePermissions(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	return &model.SourceUpdated{SourceID: source.SourceID, SourceDetails: detailsOf(*source, permissions)}, nil
+}
+
+// sourceNotFound is the 404 of a source the organization does not have. It names the organization by its handle,
+// as the contract example does.
+func sourceNotFound(org orgModel.Ref, sourceID string) error {
+	return errors2.NewClientError(errors2.ErrorMessage{
+		Code:        errors2.SourceNotFound.Code,
+		Message:     errors2.SourceNotFound.Message,
+		Description: fmt.Sprintf("No source with ID '%s' exists in organization '%s'.", sourceID, org.Handle),
+	}, http.StatusNotFound)
+}
+
+// nameTaken is the 409 of a name that another source of the organization already has.
+func nameTaken(name string) error {
+	return errors2.NewClientError(errors2.ErrorMessage{
+		Code:        errors2.SourceAlreadyExists.Code,
+		Message:     errors2.SourceAlreadyExists.Message,
+		Description: fmt.Sprintf("A source named '%s' already exists in this organization.", name),
+	}, http.StatusConflict)
 }
 
 // detailsOf builds the response details of a stored source.

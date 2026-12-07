@@ -53,14 +53,7 @@ func (h *SourceHandler) AddSource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req model.SourceRequest
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil {
-		utils.HandleError(w, errors2.NewClientError(errors2.ErrorMessage{
-			Code:        errors2.InvalidSourceRequest.Code,
-			Message:     errors2.InvalidSourceRequest.Message,
-			Description: utils.HandleDecodeError(err, "source"),
-		}, http.StatusBadRequest))
+	if !decodeBody(w, r, &req) {
 		return
 	}
 
@@ -82,9 +75,8 @@ func (h *SourceHandler) GetSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sourceID, ok := utils.ParseUUID(r.PathValue("sourceId"))
+	sourceID, ok := sourceIDOf(w, r)
 	if !ok {
-		utils.HandleError(w, errors2.NewClientError(errors2.InvalidSourceID, http.StatusBadRequest))
 		return
 	}
 
@@ -119,9 +111,8 @@ func (h *SourceHandler) DeleteSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sourceID, ok := utils.ParseUUID(r.PathValue("sourceId"))
+	sourceID, ok := sourceIDOf(w, r)
 	if !ok {
-		utils.HandleError(w, errors2.NewClientError(errors2.InvalidSourceID, http.StatusBadRequest))
 		return
 	}
 
@@ -130,6 +121,59 @@ func (h *SourceHandler) DeleteSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// PatchSource handles PATCH /sources/{sourceId}. It answers 200 with the whole source after the change.
+func (h *SourceHandler) PatchSource(w http.ResponseWriter, r *http.Request) {
+	org, ok := organizationOf(w, r, "source:update")
+	if !ok {
+		return
+	}
+
+	sourceID, ok := sourceIDOf(w, r)
+	if !ok {
+		return
+	}
+
+	// source_id, type, created_at and updated_at are not fields of SourcePatch, so sending one is refused here as
+	// an unknown field.
+	var patch model.SourcePatch
+	if !decodeBody(w, r, &patch) {
+		return
+	}
+
+	updated, err := provider.NewSourceProvider().GetSourceService().PatchSource(r.Context(), org, sourceID, patch)
+	if err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	utils.RespondJSON(w, http.StatusOK, updated, "source")
+}
+
+// decodeBody reads the JSON body of a request into v, refusing a field v does not have. When the body cannot be
+// read, it writes the 400 and returns false.
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(v); err != nil {
+		utils.HandleError(w, errors2.NewClientError(errors2.ErrorMessage{
+			Code:        errors2.InvalidSourceRequest.Code,
+			Message:     errors2.InvalidSourceRequest.Message,
+			Description: utils.HandleDecodeError(err, "source"),
+		}, http.StatusBadRequest))
+		return false
+	}
+	return true
+}
+
+// sourceIDOf returns the source ID of the path in lower case. When it is not a UUID, it writes the 400 and returns
+// false.
+func sourceIDOf(w http.ResponseWriter, r *http.Request) (string, bool) {
+	sourceID, ok := utils.ParseUUID(r.PathValue("sourceId"))
+	if !ok {
+		utils.HandleError(w, errors2.NewClientError(errors2.InvalidSourceID, http.StatusBadRequest))
+	}
+	return sourceID, ok
 }
 
 // organizationOf runs the checks every source endpoint starts with: the token and its scope, the organization of

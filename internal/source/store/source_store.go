@@ -132,7 +132,11 @@ func GetSource(ctx context.Context, sourceID, orgID string) (*model.SourceRecord
 	if len(results) == 0 {
 		return nil, nil
 	}
-	row := results[0]
+	return sourceRecordOf(results[0]), nil
+}
+
+// sourceRecordOf reads a row of every sources column, as GetSource and LockSource select them.
+func sourceRecordOf(row map[string]interface{}) *model.SourceRecord {
 	return &model.SourceRecord{
 		SourceID:    rows.String(row, "source_id"),
 		OrgID:       rows.String(row, "org_id"),
@@ -142,7 +146,45 @@ func GetSource(ctx context.Context, sourceID, orgID string) (*model.SourceRecord
 		IconURL:     rows.String(row, "icon_url"),
 		CreatedAt:   rows.Time(row, "created_at").UTC(),
 		UpdatedAt:   rows.Time(row, "updated_at").UTC(),
-	}, nil
+	}
+}
+
+// UpdateSource changes a source of the organization in one transaction: it locks the source's row, lets change
+// set the new values on it, and writes them. The lock makes two changes of the same source wait for each other,
+// so neither overwrites a field the other changed. It returns the stored source; nil when the organization has
+// no source with this ID, and then nothing is written; or ErrNameTaken when another source of the organization
+// has the new name, and then nothing is changed.
+func UpdateSource(ctx context.Context, sourceID, orgID string,
+	change func(source *model.SourceRecord)) (*model.SourceRecord, error) {
+	var updated *model.SourceRecord
+	err := inTx(ctx, errors2.UpdateSource, "update a source", func(tx *dbmodel.Tx) error {
+		// The lock is read through query, with the transaction in the context, so its row comes back in the
+		// same form as every other read of this store.
+		results, err := query(dbmodel.ContextWithTx(ctx, tx), errors2.UpdateSource, "Failed to lock the source.",
+			scripts.LockSource, sourceID, orgID)
+		if err != nil {
+			return err
+		}
+		if len(results) == 0 {
+			return nil
+		}
+		source := sourceRecordOf(results[0])
+		change(source)
+		if _, err := tx.ExecContext(ctx, scripts.UpdateSource, source.Name, source.Description,
+			nullable(source.IconURL), source.UpdatedAt, sourceID, orgID); err != nil {
+			// source_id is not changed, so the only unique value the update can repeat is the name.
+			if database.IsUniqueViolation(err) {
+				return ErrNameTaken
+			}
+			return serverError(errors2.UpdateSource, "Failed to update the source.", err)
+		}
+		updated = source
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 // GetAllSources returns the sources of the organization, newest first, as the short summaries the list shows.
