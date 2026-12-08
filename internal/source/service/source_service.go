@@ -45,6 +45,9 @@ type SourceServiceInterface interface {
 	DeleteSource(ctx context.Context, org orgModel.Ref, sourceID string) error
 	PatchSource(ctx context.Context, org orgModel.Ref, sourceID string,
 		patch model.SourcePatch) (*model.SourceUpdated, error)
+	CreateSourceAPIKey(ctx context.Context, org orgModel.Ref, sourceID string) (*model.SourceAPIKeyList, error)
+	GetSourceAPIKeys(ctx context.Context, org orgModel.Ref, sourceID string) (*model.SourceAPIKeyList, error)
+	DeleteSourceAPIKey(ctx context.Context, org orgModel.Ref, keyID string) error
 }
 
 // SourceService is the default implementation.
@@ -73,20 +76,15 @@ func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref,
 		return nil, err
 	}
 
-	keyValue, keyHash, err := apikey.Generate()
-	if err != nil {
-		return nil, errors2.NewServerError(errors2.ErrorMessage{
-			Code:        errors2.SourceAPIKey.Code,
-			Message:     errors2.SourceAPIKey.Message,
-			Description: "Failed to generate the API key of a new source.",
-		}, err)
-	}
 	createdAt := now()
+	key, keyValue, err := newKey(createdAt)
+	if err != nil {
+		return nil, err
+	}
 	source.SourceID = uuid.New().String()
 	source.OrgID = org.ID
 	source.CreatedAt = createdAt
 	source.UpdatedAt = createdAt
-	key := store.KeyRecord{KeyID: uuid.New().String(), Hash: keyHash, CreatedAt: createdAt}
 
 	if err := store.AddSource(ctx, source, key); err != nil {
 		if errors.Is(err, store.ErrNameTaken) {
@@ -98,7 +96,7 @@ func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref,
 	return &model.SourceCreated{
 		SourceID:      source.SourceID,
 		SourceDetails: detailsOf(source, []model.SourcePermission{}),
-		APIKeys:       []model.SourceAPIKeyEntry{{KeyID: key.KeyID, Latest: true, KeyValue: keyValue}},
+		APIKeys:       keyEntries([]string{key.KeyID}, keyValue),
 	}, nil
 }
 
@@ -180,6 +178,95 @@ func (s *SourceService) PatchSource(ctx context.Context, org orgModel.Ref, sourc
 		return nil, err
 	}
 	return &model.SourceUpdated{SourceID: source.SourceID, SourceDetails: detailsOf(*source, permissions)}, nil
+}
+
+// CreateSourceAPIKey creates a new API key for a source of the organization and returns all its keys, the new one
+// first with its value. A child organization cannot create one. The value is in the response and nowhere else:
+// only its hash is stored. The source itself, updated_at included, does not change.
+func (s *SourceService) CreateSourceAPIKey(ctx context.Context, org orgModel.Ref,
+	sourceID string) (*model.SourceAPIKeyList, error) {
+	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
+		return nil, err
+	}
+	key, keyValue, err := newKey(now())
+	if err != nil {
+		return nil, err
+	}
+	keyIDs, err := store.AddSourceAPIKey(ctx, sourceID, org.ID, key)
+	if err != nil {
+		if errors.Is(err, store.ErrKeyLimit) {
+			return nil, errors2.NewClientError(errors2.SourceAPIKeyLimitReached, http.StatusConflict)
+		}
+		return nil, err
+	}
+	if keyIDs == nil {
+		return nil, sourceNotFound(org, sourceID)
+	}
+	return &model.SourceAPIKeyList{APIKeys: keyEntries(keyIDs, keyValue)}, nil
+}
+
+// GetSourceAPIKeys returns the API keys of a source of the organization, the latest first, without their values.
+// Every source has at least one key, so no keys means the organization has no source with this ID.
+func (s *SourceService) GetSourceAPIKeys(ctx context.Context, org orgModel.Ref,
+	sourceID string) (*model.SourceAPIKeyList, error) {
+	keyIDs, err := store.GetSourceAPIKeys(ctx, sourceID, org.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(keyIDs) == 0 {
+		return nil, sourceNotFound(org, sourceID)
+	}
+	return &model.SourceAPIKeyList{APIKeys: keyEntries(keyIDs, "")}, nil
+}
+
+// DeleteSourceAPIKey deletes an API key of the organization; the source is found from the key. A child
+// organization cannot delete one. The only key of a source is never deleted. After the delete, the other key is
+// the latest, because latest is worked out from the keys that are left.
+func (s *SourceService) DeleteSourceAPIKey(ctx context.Context, org orgModel.Ref, keyID string) error {
+	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
+		return err
+	}
+	err := store.DeleteSourceAPIKey(ctx, keyID, org.ID)
+	switch {
+	case errors.Is(err, store.ErrKeyNotFound):
+		return errors2.NewClientError(errors2.ErrorMessage{
+			Code:        errors2.SourceAPIKeyNotFound.Code,
+			Message:     errors2.SourceAPIKeyNotFound.Message,
+			Description: fmt.Sprintf("No API key with ID '%s' exists in organization '%s'.", keyID, org.Handle),
+		}, http.StatusNotFound)
+	case errors.Is(err, store.ErrLastKey):
+		return errors2.NewClientError(errors2.SourceLastAPIKey, http.StatusConflict)
+	}
+	return err
+}
+
+// newKey makes a new API key created at createdAt. It returns the record to store, which holds only the hash, and
+// the value, which goes only into the response that creates the key.
+func newKey(createdAt time.Time) (store.KeyRecord, string, error) {
+	value, hash, err := apikey.Generate()
+	if err != nil {
+		return store.KeyRecord{}, "", errors2.NewServerError(errors2.ErrorMessage{
+			Code:        errors2.SourceAPIKey.Code,
+			Message:     errors2.SourceAPIKey.Message,
+			Description: "Failed to generate an API key.",
+		}, err)
+	}
+	return store.KeyRecord{KeyID: uuid.New().String(), Hash: hash, CreatedAt: createdAt}, value, nil
+}
+
+// keyEntries builds the response entries of the key IDs of a source, which come the latest first. The first is the
+// latest: latest is worked out here, in one place, and never stored. newValue, when set, is the value of the key
+// just created, which is the first.
+func keyEntries(keyIDs []string, newValue string) []model.SourceAPIKeyEntry {
+	entries := make([]model.SourceAPIKeyEntry, 0, len(keyIDs))
+	for i, keyID := range keyIDs {
+		entry := model.SourceAPIKeyEntry{KeyID: keyID, Latest: i == 0}
+		if i == 0 {
+			entry.KeyValue = newValue
+		}
+		entries = append(entries, entry)
+	}
+	return entries
 }
 
 // sourceNotFound is the 404 of a source the organization does not have. It names the organization by its handle,

@@ -21,6 +21,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sort"
 	"sync"
 	"testing"
@@ -452,4 +453,235 @@ func TestUpdateSourceLosesNoChange(t *testing.T) {
 	stored, err := GetSource(ctx, source.SourceID, testOrgID)
 	require.NoError(t, err)
 	assert.Len(t, stored.Description, 1+updates, "every update is kept")
+}
+
+// keyAt is a new API key created at the given time.
+func keyAt(t *testing.T, createdAt time.Time) KeyRecord {
+	t.Helper()
+	key, _ := newKey(t)
+	key.CreatedAt = createdAt
+	return key
+}
+
+// sourceWithKeys stores a source and its first key, adds the other keys, and returns the key IDs in the order
+// given.
+func sourceWithKeys(t *testing.T, source model.SourceRecord, first KeyRecord, more ...KeyRecord) []string {
+	t.Helper()
+	ctx := context.Background()
+	require.NoError(t, AddSource(ctx, source, first))
+	ids := make([]string, 0, 1+len(more))
+	ids = append(ids, first.KeyID)
+	for _, key := range more {
+		_, err := AddSourceAPIKey(ctx, source.SourceID, source.OrgID, key)
+		require.NoError(t, err)
+		ids = append(ids, key.KeyID)
+	}
+	return ids
+}
+
+func TestGetSourceAPIKeys(t *testing.T) {
+	newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	older := time.Date(2026, 11, 20, 8, 30, 0, 0, time.UTC)
+	ids := sourceWithKeys(t, source, keyAt(t, older), keyAt(t, older.Add(time.Hour)))
+
+	got, err := GetSourceAPIKeys(ctx, source.SourceID, testOrgID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{ids[1], ids[0]}, got, "the latest key first")
+
+	got, err = GetSourceAPIKeys(ctx, source.SourceID, "org-2")
+	require.NoError(t, err)
+	assert.Empty(t, got, "another organization sees no keys")
+
+	got, err = GetSourceAPIKeys(ctx, uuid.New().String(), testOrgID)
+	require.NoError(t, err)
+	assert.NotNil(t, got, "an empty list, not nil")
+	assert.Empty(t, got, "an unknown source has no keys")
+}
+
+// TestGetSourceAPIKeysTieBreak checks that two keys created in the same microsecond come back in key_id order.
+func TestGetSourceAPIKeysTieBreak(t *testing.T) {
+	newTestDB(t)
+	source := newSource(testOrgID, "Mobile App")
+	createdAt := time.Date(2026, 11, 20, 8, 30, 0, 0, time.UTC)
+	ids := sourceWithKeys(t, source, keyAt(t, createdAt), keyAt(t, createdAt))
+	sort.Strings(ids)
+
+	got, err := GetSourceAPIKeys(context.Background(), source.SourceID, testOrgID)
+	require.NoError(t, err)
+	assert.Equal(t, ids, got)
+}
+
+func TestAddSourceAPIKey(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	first := keyAt(t, source.CreatedAt)
+	require.NoError(t, AddSource(ctx, source, first))
+	key, value := newKey(t)
+
+	got, err := AddSourceAPIKey(ctx, source.SourceID, testOrgID, key)
+	require.NoError(t, err)
+	assert.Equal(t, []string{key.KeyID, first.KeyID}, got, "the new key first, then the one before")
+
+	var storedHash string
+	require.NoError(t, db.QueryRow("SELECT key_hash FROM source_api_keys WHERE key_id = ?", key.KeyID).
+		Scan(&storedHash))
+	assert.Equal(t, apikey.Hash(value), storedHash, "the hash of the new key is stored")
+
+	stored, err := GetSource(ctx, source.SourceID, testOrgID)
+	require.NoError(t, err)
+	assert.Equal(t, source, *stored, "the source, updated_at included, is not changed")
+}
+
+func TestAddSourceAPIKeyLimit(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	ids := sourceWithKeys(t, source, keyAt(t, source.CreatedAt), keyAt(t, source.CreatedAt.Add(time.Minute)))
+	third, _ := newKey(t)
+
+	got, err := AddSourceAPIKey(ctx, source.SourceID, testOrgID, third)
+	assert.ErrorIs(t, err, ErrKeyLimit)
+	assert.Nil(t, got)
+
+	stored, err := GetSourceAPIKeys(ctx, source.SourceID, testOrgID)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, ids, stored, "the two keys stay, the third is not stored")
+	assert.Equal(t, 2, count(t, db, "source_api_keys"))
+}
+
+func TestAddSourceAPIKeyNotFound(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	addSourceWithKey(t, source)
+
+	for name, args := range map[string][2]string{
+		"unknown source":                {uuid.New().String(), testOrgID},
+		"another organization's source": {source.SourceID, "org-2"},
+	} {
+		key, _ := newKey(t)
+		got, err := AddSourceAPIKey(ctx, args[0], args[1], key)
+		require.NoError(t, err, name)
+		assert.Nil(t, got, name)
+	}
+	assert.Equal(t, 1, count(t, db, "source_api_keys"), "no key is stored")
+}
+
+// TestAddSourceAPIKeyRace runs many rotations of a source with one key at once. The lock on the source makes them
+// count one after another, so exactly one is stored and the others find the limit reached.
+func TestAddSourceAPIKeyRace(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	addSourceWithKey(t, source)
+
+	const calls = 10
+	keys := make([]KeyRecord, 0, calls)
+	for range calls {
+		key, _ := newKey(t)
+		keys = append(keys, key)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, calls)
+	for _, key := range keys {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := AddSourceAPIKey(ctx, source.SourceID, testOrgID, key)
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	stored, limited := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			stored++
+		case errors.Is(err, ErrKeyLimit):
+			limited++
+		default:
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	assert.Equal(t, 1, stored, "exactly one rotation succeeds")
+	assert.Equal(t, calls-1, limited, "every other one finds the limit reached")
+	assert.Equal(t, 2, count(t, db, "source_api_keys"), "the source ends with two keys")
+}
+
+func TestDeleteSourceAPIKey(t *testing.T) {
+	newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	ids := sourceWithKeys(t, source, keyAt(t, source.CreatedAt), keyAt(t, source.CreatedAt.Add(time.Minute)))
+
+	require.NoError(t, DeleteSourceAPIKey(ctx, ids[1], testOrgID))
+
+	stored, err := GetSourceAPIKeys(ctx, source.SourceID, testOrgID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{ids[0]}, stored, "the other key stays")
+
+	got, err := GetSource(ctx, source.SourceID, testOrgID)
+	require.NoError(t, err)
+	assert.Equal(t, source, *got, "the source, updated_at included, is not changed")
+}
+
+func TestDeleteSourceAPIKeyLastKey(t *testing.T) {
+	db := newTestDB(t)
+	source := newSource(testOrgID, "Mobile App")
+	keyID := addSourceWithKey(t, source)
+
+	assert.ErrorIs(t, DeleteSourceAPIKey(context.Background(), keyID, testOrgID), ErrLastKey)
+	assert.Equal(t, 1, count(t, db, "source_api_keys"), "the only key is not deleted")
+}
+
+func TestDeleteSourceAPIKeyNotFound(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	ids := sourceWithKeys(t, source, keyAt(t, source.CreatedAt), keyAt(t, source.CreatedAt.Add(time.Minute)))
+
+	assert.ErrorIs(t, DeleteSourceAPIKey(ctx, uuid.New().String(), testOrgID), ErrKeyNotFound, "an unknown key")
+	assert.ErrorIs(t, DeleteSourceAPIKey(ctx, ids[0], "org-2"), ErrKeyNotFound, "another organization's key")
+	assert.Equal(t, 2, count(t, db, "source_api_keys"), "nothing is deleted")
+}
+
+// TestDeleteSourceAPIKeyRace deletes both keys of a source at once. The locks make the deletes count one after
+// another, so exactly one key is deleted and the other delete finds it is the last key.
+func TestDeleteSourceAPIKeyRace(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	ids := sourceWithKeys(t, source, keyAt(t, source.CreatedAt), keyAt(t, source.CreatedAt.Add(time.Minute)))
+
+	var wg sync.WaitGroup
+	errs := make(chan error, len(ids))
+	for _, keyID := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- DeleteSourceAPIKey(ctx, keyID, testOrgID)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	deleted, last := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			deleted++
+		case errors.Is(err, ErrLastKey):
+			last++
+		default:
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	assert.Equal(t, 1, deleted, "exactly one delete succeeds")
+	assert.Equal(t, 1, last, "the other finds the last key")
+	assert.Equal(t, 1, count(t, db, "source_api_keys"), "the source keeps one key")
 }

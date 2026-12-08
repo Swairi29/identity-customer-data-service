@@ -62,3 +62,21 @@ var LockSource = newQuery("CDS-SRC-07",
 var UpdateSource = newQuery("CDS-SRC-08",
 	`UPDATE sources SET name = $1, description = $2, icon_url = $3, updated_at = $4
 	WHERE source_id = $5 AND org_id = $6`)
+
+// GetSourceAPIKeys returns the key IDs of a source of an organization, the latest first. key_id breaks a tie between
+// two keys created in the same microsecond, so the order is the same on every call and every database.
+var GetSourceAPIKeys = newQuery("CDS-SRC-09",
+	`SELECT key_id FROM source_api_keys WHERE source_id = $1 AND org_id = $2 ORDER BY created_at DESC, key_id`)
+
+// LockSourceAPIKey returns the source of an API key of an organization and locks the key's row until the
+// transaction ends. A key delete runs it first, so it reads nothing before it holds its locks: on MySQL, whose
+// transactions keep the view of their first plain read, a plain read here would let the later count of the
+// source's keys miss a key deleted in the meantime. The inbuilt database takes its write lock when the transaction
+// begins, so it needs no row lock. SQL Server takes the lock with a table hint, in queries_mssql.go.
+var LockSourceAPIKey = newQuery("CDS-SRC-10",
+	`SELECT source_id FROM source_api_keys WHERE key_id = $1 AND org_id = $2
+	FOR UPDATE`,
+	`SELECT source_id FROM source_api_keys WHERE key_id = $1 AND org_id = $2`)
+
+// DeleteSourceAPIKey deletes an API key of an organization.
+var DeleteSourceAPIKey = newQuery("CDS-SRC-11", `DELETE FROM source_api_keys WHERE key_id = $1 AND org_id = $2`)

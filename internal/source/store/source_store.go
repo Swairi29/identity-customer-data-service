@@ -33,9 +33,17 @@ import (
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
 )
 
-// ErrNameTaken is returned when the organization already has a source with the name. The service turns it into
-// a conflict for the client.
-var ErrNameTaken = errors.New("the organization already has a source with this name")
+// Errors the service turns into client errors.
+var (
+	// ErrNameTaken is returned when the organization already has a source with the name.
+	ErrNameTaken = errors.New("the organization already has a source with this name")
+	// ErrKeyLimit is returned when the source already has model.MaxAPIKeys API keys.
+	ErrKeyLimit = errors.New("the source already has the most API keys it can have")
+	// ErrLastKey is returned when the API key to delete is the only key of its source.
+	ErrLastKey = errors.New("the API key is the only key of its source")
+	// ErrKeyNotFound is returned when the organization has no API key with the ID.
+	ErrKeyNotFound = errors.New("the organization has no API key with this ID")
+)
 
 // KeyRecord is an API key as CDS stores it. It holds the hash of the key, never the key itself.
 type KeyRecord struct {
@@ -232,4 +240,99 @@ func GetSourcePermissions(ctx context.Context, sourceID string) ([]model.SourceP
 		})
 	}
 	return permissions, nil
+}
+
+// GetSourceAPIKeys returns the key IDs of a source of the organization, the latest first. It returns an empty list
+// when the organization has no source with this ID: every source has at least one key.
+func GetSourceAPIKeys(ctx context.Context, sourceID, orgID string) ([]string, error) {
+	results, err := query(ctx, errors2.GetSource, "Failed to list the API keys of the source.",
+		scripts.GetSourceAPIKeys, sourceID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	return keyIDsOf(results), nil
+}
+
+// keyIDsOf reads the key IDs of the rows of GetSourceAPIKeys, in their order.
+func keyIDsOf(results []map[string]interface{}) []string {
+	keyIDs := make([]string, 0, len(results))
+	for _, row := range results {
+		keyIDs = append(keyIDs, rows.String(row, "key_id"))
+	}
+	return keyIDs
+}
+
+// AddSourceAPIKey stores a new API key of a source of the organization in one transaction, and returns the key IDs
+// of the source, the new key first. It locks the source's row before it counts the keys, so two calls for the same
+// source wait for each other and cannot both pass the count. It returns nil when the organization has no source
+// with this ID, and ErrKeyLimit when the source already has model.MaxAPIKeys keys; in both cases nothing is
+// stored. The source itself, updated_at included, is not changed.
+func AddSourceAPIKey(ctx context.Context, sourceID, orgID string, key KeyRecord) ([]string, error) {
+	var keyIDs []string
+	err := inTx(ctx, errors2.SourceAPIKey, "add an API key", func(tx *dbmodel.Tx) error {
+		txCtx := dbmodel.ContextWithTx(ctx, tx)
+		locked, err := query(txCtx, errors2.SourceAPIKey, "Failed to lock the source.", scripts.LockSource,
+			sourceID, orgID)
+		if err != nil {
+			return err
+		}
+		if len(locked) == 0 {
+			return nil
+		}
+		existing, err := query(txCtx, errors2.SourceAPIKey, "Failed to list the API keys of the source.",
+			scripts.GetSourceAPIKeys, sourceID, orgID)
+		if err != nil {
+			return err
+		}
+		if len(existing) >= model.MaxAPIKeys {
+			return ErrKeyLimit
+		}
+		if _, err := tx.ExecContext(ctx, scripts.InsertSourceAPIKey, key.KeyID, sourceID, orgID, key.Hash,
+			key.CreatedAt); err != nil {
+			return serverError(errors2.SourceAPIKey, "Failed to store the API key of the source.", err)
+		}
+		keyIDs = append([]string{key.KeyID}, keyIDsOf(existing)...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return keyIDs, nil
+}
+
+// DeleteSourceAPIKey deletes an API key of the organization in one transaction. It locks the key's row and then
+// its source's row before it counts the source's keys, so two deletes of the keys of one source wait for each
+// other and cannot both pass the count. It returns ErrKeyNotFound when the organization has no such key, and
+// ErrLastKey when it is the only key of its source; in both cases nothing is deleted.
+func DeleteSourceAPIKey(ctx context.Context, keyID, orgID string) error {
+	return inTx(ctx, errors2.SourceAPIKey, "delete an API key", func(tx *dbmodel.Tx) error {
+		txCtx := dbmodel.ContextWithTx(ctx, tx)
+		found, err := query(txCtx, errors2.SourceAPIKey, "Failed to lock the API key.", scripts.LockSourceAPIKey,
+			keyID, orgID)
+		if err != nil {
+			return err
+		}
+		if len(found) == 0 {
+			return ErrKeyNotFound
+		}
+		// While the key's row is locked, neither another key delete nor a delete of the source (whose cascade
+		// deletes the key) can remove it, so the key and its source stay until this transaction ends.
+		sourceID := rows.String(found[0], "source_id")
+		if _, err := query(txCtx, errors2.SourceAPIKey, "Failed to lock the source.", scripts.LockSource,
+			sourceID, orgID); err != nil {
+			return err
+		}
+		keys, err := query(txCtx, errors2.SourceAPIKey, "Failed to list the API keys of the source.",
+			scripts.GetSourceAPIKeys, sourceID, orgID)
+		if err != nil {
+			return err
+		}
+		if len(keys) == 1 {
+			return ErrLastKey
+		}
+		if _, err := tx.ExecContext(ctx, scripts.DeleteSourceAPIKey, keyID, orgID); err != nil {
+			return serverError(errors2.SourceAPIKey, "Failed to delete the API key.", err)
+		}
+		return nil
+	})
 }

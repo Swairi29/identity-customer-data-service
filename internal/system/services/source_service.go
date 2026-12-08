@@ -41,12 +41,18 @@ func NewSourceService(mux *http.ServeMux) *SourceService {
 	}
 
 	const base = constants.APIBasePath + "/v1"
-	// Writes are audited; reads are not. The ID of a new source is not in the path, so AddSource sets it.
+	// Writes are audited; reads are not. The ID of a new source or key is not in the path, so its handler sets it.
+	// The literal rotate-key paths are more specific than {sourceId}, so the mux sends them to the key handlers.
 	s.mux.HandleFunc("POST "+base+"/sources", audit.Wrap(audit.SourceCreate, s.handler.AddSource))
 	s.mux.HandleFunc("GET "+base+"/sources", s.handler.GetAllSources)
 	s.mux.HandleFunc("GET "+base+"/sources/{sourceId}", s.handler.GetSource)
 	s.mux.HandleFunc("PATCH "+base+"/sources/{sourceId}", audit.Wrap(audit.SourceUpdate, s.handler.PatchSource))
 	s.mux.HandleFunc("DELETE "+base+"/sources/{sourceId}", audit.Wrap(audit.SourceDelete, s.handler.DeleteSource))
+	s.mux.HandleFunc("POST "+base+"/sources/rotate-key",
+		audit.Wrap(audit.SourceAPIKeyCreate, s.handler.CreateSourceAPIKey))
+	s.mux.HandleFunc("GET "+base+"/sources/rotate-key", s.handler.GetSourceAPIKeys)
+	s.mux.HandleFunc("DELETE "+base+"/sources/rotate-key/{keyId}",
+		audit.Wrap(audit.SourceAPIKeyDelete, s.handler.DeleteSourceAPIKey))
 
 	return s
 }

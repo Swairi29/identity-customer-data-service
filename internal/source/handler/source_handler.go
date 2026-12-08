@@ -150,6 +150,74 @@ func (h *SourceHandler) PatchSource(w http.ResponseWriter, r *http.Request) {
 	utils.RespondJSON(w, http.StatusOK, updated, "source")
 }
 
+// CreateSourceAPIKey handles POST /sources/rotate-key?source_id=. It answers 201 with every key of the source, the
+// new one first with its value. The call takes no body; one sent anyway is not read.
+func (h *SourceHandler) CreateSourceAPIKey(w http.ResponseWriter, r *http.Request) {
+	org, ok := organizationOf(w, r, "source:update")
+	if !ok {
+		return
+	}
+
+	sourceID, ok := sourceIDOfQuery(w, r)
+	if !ok {
+		return
+	}
+	// Added before the call, so a refused attempt also records which source it was for.
+	audit.AddDetail(r.Context(), "source_id", sourceID)
+
+	keys, err := provider.NewSourceProvider().GetSourceService().CreateSourceAPIKey(r.Context(), org, sourceID)
+	if err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+
+	audit.SetTargetID(r.Context(), keys.APIKeys[0].KeyID)
+	utils.RespondJSON(w, http.StatusCreated, keys, "source")
+}
+
+// GetSourceAPIKeys handles GET /sources/rotate-key?source_id=. It answers 200 with the keys of the source, the
+// latest first, without their values.
+func (h *SourceHandler) GetSourceAPIKeys(w http.ResponseWriter, r *http.Request) {
+	org, ok := organizationOf(w, r, "source:view")
+	if !ok {
+		return
+	}
+
+	sourceID, ok := sourceIDOfQuery(w, r)
+	if !ok {
+		return
+	}
+
+	keys, err := provider.NewSourceProvider().GetSourceService().GetSourceAPIKeys(r.Context(), org, sourceID)
+	if err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	utils.RespondJSON(w, http.StatusOK, keys, "source")
+}
+
+// DeleteSourceAPIKey handles DELETE /sources/rotate-key/{keyId}. It answers 204 with no body. The source is found
+// from the key, so no source_id is taken.
+func (h *SourceHandler) DeleteSourceAPIKey(w http.ResponseWriter, r *http.Request) {
+	org, ok := organizationOf(w, r, "source:update")
+	if !ok {
+		return
+	}
+
+	keyID, ok := utils.ParseUUID(r.PathValue("keyId"))
+	if !ok {
+		utils.HandleError(w, errors2.NewClientError(errors2.InvalidSourceKeyID, http.StatusBadRequest))
+		return
+	}
+
+	if err := provider.NewSourceProvider().GetSourceService().DeleteSourceAPIKey(r.Context(), org,
+		keyID); err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // decodeBody reads the JSON body of a request into v, refusing a field v does not have. When the body cannot be
 // read, it writes the 400 and returns false.
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -170,6 +238,16 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 // false.
 func sourceIDOf(w http.ResponseWriter, r *http.Request) (string, bool) {
 	sourceID, ok := utils.ParseUUID(r.PathValue("sourceId"))
+	if !ok {
+		utils.HandleError(w, errors2.NewClientError(errors2.InvalidSourceID, http.StatusBadRequest))
+	}
+	return sourceID, ok
+}
+
+// sourceIDOfQuery returns the source_id of the query in lower case. When it is missing or not a UUID, it writes the
+// 400 and returns false. A source_id sent twice is read from its first value.
+func sourceIDOfQuery(w http.ResponseWriter, r *http.Request) (string, bool) {
+	sourceID, ok := utils.ParseUUID(r.URL.Query().Get("source_id"))
 	if !ok {
 		utils.HandleError(w, errors2.NewClientError(errors2.InvalidSourceID, http.StatusBadRequest))
 	}

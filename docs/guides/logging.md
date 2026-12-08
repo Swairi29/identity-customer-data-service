@@ -237,6 +237,8 @@ Sources:
 | `source.create` | `POST /sources` | |
 | `source.update` | `PATCH /sources/{sourceId}` | |
 | `source.delete` | `DELETE /sources/{sourceId}` | |
+| `source_api_key.create` | `POST /sources/rotate-key?source_id=` | `source_id` |
+| `source_api_key.delete` | `DELETE /sources/rotate-key/{keyId}` | |
 
 ## For developers
 

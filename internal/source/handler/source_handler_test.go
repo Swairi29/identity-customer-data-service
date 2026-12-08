@@ -219,9 +219,12 @@ func TestSourceHandlersRefuseWhenCDSIsDisabled(t *testing.T) {
 		"3f6c2a1e-0000-4000-8000-000000000000")
 	patch := env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken, `{"name":"X"}`,
 		"3f6c2a1e-0000-4000-8000-000000000000")
+	createKey := env.call(t, env.h.CreateSourceAPIKey, http.MethodPost, env.auth.ValidToken, "", "")
+	getKeys := env.call(t, env.h.GetSourceAPIKeys, http.MethodGet, env.auth.ValidToken, "", "")
+	deleteKey := env.call(t, env.h.DeleteSourceAPIKey, http.MethodDelete, env.auth.ValidToken, "", "")
 
 	for name, recorder := range map[string]*httptest.ResponseRecorder{"add": add, "get": get, "list": list,
-		"delete": remove, "patch": patch} {
+		"delete": remove, "patch": patch, "create key": createKey, "get keys": getKeys, "delete key": deleteKey} {
 		assert.Equal(t, http.StatusBadRequest, recorder.Code, name)
 		assert.Equal(t, "CDS-16001", errorCode(t, recorder), name)
 	}
@@ -241,6 +244,9 @@ func TestSourceHandlersRequireAuthentication(t *testing.T) {
 		{"list", env.h.GetAllSources, http.MethodGet, ""},
 		{"delete", env.h.DeleteSource, http.MethodDelete, ""},
 		{"patch", env.h.PatchSource, http.MethodPatch, `{"name":"X"}`},
+		{"create key", env.h.CreateSourceAPIKey, http.MethodPost, ""},
+		{"get keys", env.h.GetSourceAPIKeys, http.MethodGet, ""},
+		{"delete key", env.h.DeleteSourceAPIKey, http.MethodDelete, ""},
 	}
 	for _, tc := range calls {
 		t.Run(tc.name+" without a token", func(t *testing.T) {
@@ -410,4 +416,68 @@ func TestPatchSourceNameConflict(t *testing.T) {
 
 	assert.Equal(t, http.StatusConflict, recorder.Code)
 	assert.Equal(t, "CDS-18007", errorCode(t, recorder))
+}
+
+// callKeys runs a key handler on a request to /sources/rotate-key of the organization of the test, with query as
+// its query string and keyID, when set, as the keyId of the path.
+func (e *sourceHandlerEnv) callKeys(t *testing.T, handler http.HandlerFunc, method, query,
+	keyID string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(method, "/t/"+e.handle+"/cds/api/v1/sources/rotate-key?"+query, nil)
+	request = request.WithContext(context.WithValue(request.Context(), constants.TenantContextKey, e.handle))
+	request.Header.Set("Authorization", "Bearer "+e.auth.ValidToken)
+	if keyID != "" {
+		request.SetPathValue("keyId", keyID)
+	}
+	recorder := httptest.NewRecorder()
+	handler(recorder, request)
+	return recorder
+}
+
+// TestSourceAPIKeys rotates a key, lists the keys and deletes the old one. key_value is in the 201 only, on the new
+// key; the list never has one; the delete is a 204 with no body.
+func TestSourceAPIKeys(t *testing.T) {
+	env := newSourceHandlerEnv(t)
+	_, created := env.add(t)
+	query := "source_id=" + strings.ToUpper(created.SourceID)
+
+	recorder := env.callKeys(t, env.h.CreateSourceAPIKey, http.MethodPost, query, "")
+	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
+	assert.Equal(t, "application/json", recorder.Header().Get("Content-Type"))
+	assert.Equal(t, 1, strings.Count(recorder.Body.String(), `"key_value"`), "only the new key has its value")
+	var rotated model.SourceAPIKeyList
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &rotated))
+	require.Len(t, rotated.APIKeys, 2)
+	assert.True(t, strings.HasPrefix(rotated.APIKeys[0].KeyValue, apikey.Prefix), "the new key comes first")
+
+	recorder = env.callKeys(t, env.h.GetSourceAPIKeys, http.MethodGet, query, "")
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.NotContains(t, recorder.Body.String(), "key_value", "a list never shows a key value")
+	assert.JSONEq(t, fmt.Sprintf(`{"api_keys":[{"key_id":%q,"latest":true},{"key_id":%q,"latest":false}]}`,
+		rotated.APIKeys[0].KeyID, created.APIKeys[0].KeyID), recorder.Body.String())
+
+	recorder = env.callKeys(t, env.h.DeleteSourceAPIKey, http.MethodDelete, "",
+		strings.ToUpper(created.APIKeys[0].KeyID))
+	assert.Equal(t, http.StatusNoContent, recorder.Code, recorder.Body.String())
+	assert.Empty(t, recorder.Body.String())
+	assert.Empty(t, recorder.Header().Get("Content-Type"))
+}
+
+func TestSourceAPIKeyHandlersRefuseABadID(t *testing.T) {
+	env := newSourceHandlerEnv(t)
+	for name, query := range map[string]string{"missing": "", "not a UUID": "source_id=abc",
+		"empty": "source_id="} {
+		for _, call := range []struct {
+			handler http.HandlerFunc
+			method  string
+		}{{env.h.CreateSourceAPIKey, http.MethodPost}, {env.h.GetSourceAPIKeys, http.MethodGet}} {
+			recorder := env.callKeys(t, call.handler, call.method, query, "")
+			assert.Equal(t, http.StatusBadRequest, recorder.Code, call.method+" "+name)
+			assert.Equal(t, "CDS-18002", errorCode(t, recorder), call.method+" "+name)
+		}
+	}
+
+	recorder := env.callKeys(t, env.h.DeleteSourceAPIKey, http.MethodDelete, "", "abc")
+	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+	assert.Equal(t, "CDS-18003", errorCode(t, recorder))
 }

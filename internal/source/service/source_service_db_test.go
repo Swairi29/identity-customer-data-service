@@ -556,3 +556,109 @@ func TestPatchDoesNotReorderTheList(t *testing.T) {
 	assert.Equal(t, newer.SourceID, sources[0].SourceID, "the newest source stays first")
 	assert.Equal(t, older.SourceID, sources[1].SourceID)
 }
+
+// TestCreateSourceAPIKey checks the 201 body: every key of the source, the new one first with latest: true and its
+// value, whose hash is what is stored; the older one with latest: false and no value.
+func TestCreateSourceAPIKey(t *testing.T) {
+	env := newSourceEnv(t)
+	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+	oldKeyID := created.APIKeys[0].KeyID
+
+	keys, err := env.svc.CreateSourceAPIKey(env.ctx, env.org, created.SourceID)
+	require.NoError(t, err)
+	require.Len(t, keys.APIKeys, 2)
+	newKey, oldKey := keys.APIKeys[0], keys.APIKeys[1]
+
+	assert.True(t, isLowerUUID(newKey.KeyID))
+	assert.True(t, newKey.Latest)
+	assert.Len(t, newKey.KeyValue, 50)
+	var storedHash string
+	require.NoError(t, env.db.QueryRow("SELECT key_hash FROM source_api_keys WHERE key_id = ?", newKey.KeyID).
+		Scan(&storedHash))
+	assert.Equal(t, apikey.Hash(newKey.KeyValue), storedHash, "the value returned is the key stored")
+
+	assert.Equal(t, model.SourceAPIKeyEntry{KeyID: oldKeyID}, oldKey, "the older key: latest false, no value")
+}
+
+func TestCreateSourceAPIKeyRefused(t *testing.T) {
+	env := newSourceEnv(t)
+	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+	_, err = env.svc.CreateSourceAPIKey(env.ctx, env.org, created.SourceID)
+	require.NoError(t, err)
+
+	_, err = env.svc.CreateSourceAPIKey(env.ctx, env.org, created.SourceID)
+	description := requireClientError(t, err, http.StatusConflict, errors2.SourceAPIKeyLimitReached.Code)
+	assert.Equal(t, errors2.SourceAPIKeyLimitReached.Description, description)
+
+	unknown := uuid.New().String()
+	_, err = env.svc.CreateSourceAPIKey(env.ctx, env.org, unknown)
+	description = requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
+	assert.Equal(t, fmt.Sprintf("No source with ID '%s' exists in organization '%s'.", unknown, env.org.Handle),
+		description)
+}
+
+// TestGetSourceAPIKeys checks the list: the latest first, no values, and a 404 when there is no source (Q2).
+func TestGetSourceAPIKeys(t *testing.T) {
+	env := newSourceEnv(t)
+	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+	rotated, err := env.svc.CreateSourceAPIKey(env.ctx, env.org, created.SourceID)
+	require.NoError(t, err)
+
+	keys, err := env.svc.GetSourceAPIKeys(env.ctx, env.org, created.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, []model.SourceAPIKeyEntry{
+		{KeyID: rotated.APIKeys[0].KeyID, Latest: true},
+		{KeyID: created.APIKeys[0].KeyID},
+	}, keys.APIKeys, "the latest first, never a value")
+
+	_, err = env.svc.GetSourceAPIKeys(env.ctx, env.org, uuid.New().String())
+	requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
+}
+
+// TestDeleteSourceAPIKey deletes the latest key: the other one becomes the latest.
+func TestDeleteSourceAPIKey(t *testing.T) {
+	env := newSourceEnv(t)
+	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+	rotated, err := env.svc.CreateSourceAPIKey(env.ctx, env.org, created.SourceID)
+	require.NoError(t, err)
+
+	require.NoError(t, env.svc.DeleteSourceAPIKey(env.ctx, env.org, rotated.APIKeys[0].KeyID))
+
+	keys, err := env.svc.GetSourceAPIKeys(env.ctx, env.org, created.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, []model.SourceAPIKeyEntry{{KeyID: created.APIKeys[0].KeyID, Latest: true}}, keys.APIKeys,
+		"the remaining key is the latest")
+}
+
+func TestDeleteSourceAPIKeyRefused(t *testing.T) {
+	env := newSourceEnv(t)
+	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+
+	err = env.svc.DeleteSourceAPIKey(env.ctx, env.org, created.APIKeys[0].KeyID)
+	description := requireClientError(t, err, http.StatusConflict, errors2.SourceLastAPIKey.Code)
+	assert.Equal(t, errors2.SourceLastAPIKey.Description, description)
+
+	unknown := uuid.New().String()
+	err = env.svc.DeleteSourceAPIKey(env.ctx, env.org, unknown)
+	description = requireClientError(t, err, http.StatusNotFound, errors2.SourceAPIKeyNotFound.Code)
+	assert.Equal(t, fmt.Sprintf("No API key with ID '%s' exists in organization '%s'.", unknown, env.org.Handle),
+		description, "the contract text")
+}
+
+func TestChildOrganizationAPIKeys(t *testing.T) {
+	env := newSourceEnv(t)
+	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+	child := env.addChildOrg(t, env.org)
+
+	_, err = env.svc.CreateSourceAPIKey(env.ctx, child, created.SourceID)
+	requireClientError(t, err, http.StatusForbidden, errors2.SubOrgWriteNotAllowed.Code)
+	err = env.svc.DeleteSourceAPIKey(env.ctx, child, created.APIKeys[0].KeyID)
+	requireClientError(t, err, http.StatusForbidden, errors2.SubOrgWriteNotAllowed.Code)
+	assert.Equal(t, 1, env.count(t, "source_api_keys"), "the parent's key is untouched")
+}
