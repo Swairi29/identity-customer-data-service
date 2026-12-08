@@ -222,9 +222,17 @@ func TestSourceHandlersRefuseWhenCDSIsDisabled(t *testing.T) {
 	createKey := env.call(t, env.h.CreateSourceAPIKey, http.MethodPost, env.auth.ValidToken, "", "")
 	getKeys := env.call(t, env.h.GetSourceAPIKeys, http.MethodGet, env.auth.ValidToken, "", "")
 	deleteKey := env.call(t, env.h.DeleteSourceAPIKey, http.MethodDelete, env.auth.ValidToken, "", "")
+	getPermissions := env.call(t, env.h.GetSourcePermissions, http.MethodGet, env.auth.ValidToken, "",
+		"3f6c2a1e-0000-4000-8000-000000000000")
+	putPermissions := env.call(t, env.h.PutSourcePermissions, http.MethodPut, env.auth.ValidToken,
+		`{"permissions":[]}`, "3f6c2a1e-0000-4000-8000-000000000000")
+	patchPermissions := env.call(t, env.h.PatchSourcePermissions, http.MethodPatch, env.auth.ValidToken,
+		`{"permissions":[]}`, "3f6c2a1e-0000-4000-8000-000000000000")
 
 	for name, recorder := range map[string]*httptest.ResponseRecorder{"add": add, "get": get, "list": list,
-		"delete": remove, "patch": patch, "create key": createKey, "get keys": getKeys, "delete key": deleteKey} {
+		"delete": remove, "patch": patch, "create key": createKey, "get keys": getKeys, "delete key": deleteKey,
+		"get permissions": getPermissions, "put permissions": putPermissions,
+		"patch permissions": patchPermissions} {
 		assert.Equal(t, http.StatusBadRequest, recorder.Code, name)
 		assert.Equal(t, "CDS-16001", errorCode(t, recorder), name)
 	}
@@ -247,6 +255,9 @@ func TestSourceHandlersRequireAuthentication(t *testing.T) {
 		{"create key", env.h.CreateSourceAPIKey, http.MethodPost, ""},
 		{"get keys", env.h.GetSourceAPIKeys, http.MethodGet, ""},
 		{"delete key", env.h.DeleteSourceAPIKey, http.MethodDelete, ""},
+		{"get permissions", env.h.GetSourcePermissions, http.MethodGet, ""},
+		{"put permissions", env.h.PutSourcePermissions, http.MethodPut, `{"permissions":[]}`},
+		{"patch permissions", env.h.PatchSourcePermissions, http.MethodPatch, `{"permissions":[]}`},
 	}
 	for _, tc := range calls {
 		t.Run(tc.name+" without a token", func(t *testing.T) {
@@ -480,4 +491,51 @@ func TestSourceAPIKeyHandlersRefuseABadID(t *testing.T) {
 	recorder := env.callKeys(t, env.h.DeleteSourceAPIKey, http.MethodDelete, "", "abc")
 	assert.Equal(t, http.StatusBadRequest, recorder.Code)
 	assert.Equal(t, "CDS-18003", errorCode(t, recorder))
+}
+
+// TestSourcePermissionHandlers replaces, patches and reads the permissions of a source: each answers 200 with the
+// stored list in the contract's shape.
+func TestSourcePermissionHandlers(t *testing.T) {
+	env := newSourceHandlerEnv(t)
+	_, created := env.add(t)
+	_, err := env.db.Exec(`INSERT INTO profile_schema (attribute_id, scope, attribute_name, display_name, value_type,
+		merge_strategy, application_identifier, mutability, org_id)
+		VALUES ('a-tier', 'traits', 'traits.tier', 'Tier', 'string', 'overwrite', '', 'readWrite', ?)`, env.orgID)
+	require.NoError(t, err)
+
+	recorder := env.call(t, env.h.PutSourcePermissions, http.MethodPut, env.auth.ValidToken,
+		`{"permissions":[{"attribute":"traits.tier","read":true,"write":true}]}`, created.SourceID)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.JSONEq(t, `{"permissions":[{"attribute":"traits.tier","read":true,"write":true}]}`, recorder.Body.String())
+
+	recorder = env.call(t, env.h.PatchSourcePermissions, http.MethodPatch, env.auth.ValidToken,
+		`{"permissions":[{"attribute":"traits.tier","read":false,"write":false}]}`, created.SourceID)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.JSONEq(t, `{"permissions":[]}`, recorder.Body.String())
+
+	recorder = env.call(t, env.h.GetSourcePermissions, http.MethodGet, env.auth.ValidToken, "", created.SourceID)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.JSONEq(t, `{"permissions":[]}`, recorder.Body.String())
+}
+
+// TestSourcePermissionHandlersRefuseABadBody checks the body errors the handler owns: a permission without a
+// field, and an unknown field inside a permission.
+func TestSourcePermissionHandlersRefuseABadBody(t *testing.T) {
+	env := newSourceHandlerEnv(t)
+	_, created := env.add(t)
+	for body, want := range map[string]string{
+		`{"permissions":[{"attribute":"traits.tier","read":true}]}`:                    "'write' is missing",
+		`{"permissions":[{"attribute":"traits.tier","read":true,"write":true,"x":1}]}`: `Unknown field "x"`,
+	} {
+		recorder := env.call(t, env.h.PutSourcePermissions, http.MethodPut, env.auth.ValidToken, body,
+			created.SourceID)
+		assert.Equal(t, http.StatusBadRequest, recorder.Code, body)
+		var response struct {
+			Code        string `json:"code"`
+			Description string `json:"description"`
+		}
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+		assert.Equal(t, "CDS-18001", response.Code, body)
+		assert.Contains(t, response.Description, want, body)
+	}
 }

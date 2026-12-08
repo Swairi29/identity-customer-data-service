@@ -62,6 +62,12 @@ const (
 	permissionsNull = "The permissions must be a list, not null."
 )
 
+// The descriptions of the 400s of a /sources/{sourceId}/permissions body.
+const (
+	permissionsRequired = "The body must have a permissions list."
+	permissionsEmpty    = "The permissions list must have at least one entry."
+)
+
 // invalidRequest is the 400 of a body that breaks the contract. The description names the field.
 func invalidRequest(description string) error {
 	return errors2.NewClientError(errors2.ErrorMessage{

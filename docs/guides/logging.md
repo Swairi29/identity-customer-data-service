@@ -239,6 +239,7 @@ Sources:
 | `source.delete` | `DELETE /sources/{sourceId}` | |
 | `source_api_key.create` | `POST /sources/rotate-key?source_id=` | `source_id` |
 | `source_api_key.delete` | `DELETE /sources/rotate-key/{keyId}` | |
+| `source_permission.update` | `PUT` and `PATCH /sources/{sourceId}/permissions` | |
 
 ## For developers
 

@@ -127,7 +127,7 @@ func TestValidatePatchRefuses(t *testing.T) {
 			invalid, "description must be"},
 		{"http icon", `{"icon_url": "http://cdn.example.com/icon.png"}`, invalid, "icon_url must be"},
 		{"empty icon", `{"icon_url": ""}`, invalid, "icon_url must be"},
-		{"permissions with items", `{"permissions": [{"attribute": "traits.tier", "read": true}]}`,
+		{"permissions with items", `{"permissions": [{"attribute": "traits.tier", "read": true, "write": false}]}`,
 			errors2.InvalidSourcePermission.Code, "not supported yet"},
 		// A valid field does not hide an invalid one sent with it.
 		{"valid name, null description", `{"name": "Mobile App", "description": null}`, invalid,

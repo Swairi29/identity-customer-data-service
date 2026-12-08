@@ -195,16 +195,22 @@ func TestGetSourcePermissions(t *testing.T) {
 	}, permissions, "sorted by attribute")
 }
 
-// addPermission stores a schema attribute and a read permission of the source on it, with write as given. Nothing
-// writes permissions until the feature is implemented, so the rows are inserted directly.
-func addPermission(t *testing.T, db *sql.DB, sourceID, attributeID, attribute string, write bool) {
+// addAttribute stores a trait of the profile schema, which a permission must name.
+func addAttribute(t *testing.T, db *sql.DB, attributeID, attribute string) {
 	t.Helper()
 	_, err := db.Exec(`INSERT INTO profile_schema (attribute_id, scope, attribute_name, display_name, value_type,
 		merge_strategy, application_identifier, mutability, org_id)
 		VALUES (?, 'traits', ?, ?, 'string', 'overwrite', '', 'readWrite', ?)`,
 		attributeID, attribute, attribute, testOrgID)
 	require.NoError(t, err)
-	_, err = db.Exec(`INSERT INTO source_attribute_permissions (source_id, attribute, attribute_id, org_id, can_read,
+}
+
+// addPermission stores a schema attribute and a read permission of the source on it, with write as given,
+// inserting the rows directly so the reads are tested on their own.
+func addPermission(t *testing.T, db *sql.DB, sourceID, attributeID, attribute string, write bool) {
+	t.Helper()
+	addAttribute(t, db, attributeID, attribute)
+	_, err := db.Exec(`INSERT INTO source_attribute_permissions (source_id, attribute, attribute_id, org_id, can_read,
 		can_write) VALUES (?, ?, ?, ?, ?, ?)`, sourceID, attribute, attributeID, testOrgID, true, write)
 	require.NoError(t, err)
 }
@@ -684,4 +690,120 @@ func TestDeleteSourceAPIKeyRace(t *testing.T) {
 	assert.Equal(t, 1, deleted, "exactly one delete succeeds")
 	assert.Equal(t, 1, last, "the other finds the last key")
 	assert.Equal(t, 1, count(t, db, "source_api_keys"), "the source keeps one key")
+}
+
+// sourceUpdatedAt reads the updated_at of a source as stored.
+func sourceUpdatedAt(t *testing.T, sourceID string) time.Time {
+	t.Helper()
+	source, err := GetSource(context.Background(), sourceID, testOrgID)
+	require.NoError(t, err)
+	require.NotNil(t, source)
+	return source.UpdatedAt
+}
+
+func TestReplaceSourcePermissions(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	addSourceWithKey(t, source)
+	addPermission(t, db, source.SourceID, "a-old", "traits.old", false)
+	addAttribute(t, db, "a-tier", "traits.tier")
+	addAttribute(t, db, "a-age", "traits.age")
+	updatedAt := source.UpdatedAt.Add(time.Hour)
+
+	stored, err := ReplaceSourcePermissions(ctx, source.SourceID, testOrgID, []PermissionRecord{
+		{Attribute: "traits.tier", AttributeID: "a-tier", Read: true, Write: true},
+		{Attribute: "traits.age", AttributeID: "a-age", Read: true},
+	}, updatedAt)
+	require.NoError(t, err)
+	assert.Equal(t, []model.SourcePermission{
+		{Attribute: "traits.age", Read: true},
+		{Attribute: "traits.tier", Read: true, Write: true},
+	}, stored, "the old permission is gone, the new ones come back sorted")
+	assert.Equal(t, updatedAt, sourceUpdatedAt(t, source.SourceID))
+
+	stored, err = ReplaceSourcePermissions(ctx, source.SourceID, testOrgID, nil, updatedAt)
+	require.NoError(t, err)
+	assert.Equal(t, []model.SourcePermission{}, stored, "an empty list removes every permission")
+}
+
+func TestPatchSourcePermissions(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	addSourceWithKey(t, source)
+	addPermission(t, db, source.SourceID, "a-age", "traits.age", false)
+	addPermission(t, db, source.SourceID, "a-tier", "traits.tier", false)
+	addPermission(t, db, source.SourceID, "a-city", "traits.city", false)
+	addAttribute(t, db, "a-email", "traits.email")
+	updatedAt := source.UpdatedAt.Add(time.Hour)
+
+	stored, err := PatchSourcePermissions(ctx, source.SourceID, testOrgID, []PermissionRecord{
+		{Attribute: "traits.tier", AttributeID: "a-tier", Read: true, Write: true},
+		{Attribute: "traits.email", AttributeID: "a-email", Read: true},
+	}, []string{"traits.city", "traits.none"}, updatedAt)
+	require.NoError(t, err)
+	assert.Equal(t, []model.SourcePermission{
+		{Attribute: "traits.age", Read: true},
+		{Attribute: "traits.email", Read: true},
+		{Attribute: "traits.tier", Read: true, Write: true},
+	}, stored, "age kept, email added, tier changed, city removed, an unknown removal ignored")
+	assert.Equal(t, updatedAt, sourceUpdatedAt(t, source.SourceID))
+}
+
+func TestSourcePermissionsNotFound(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	addSourceWithKey(t, source)
+	addPermission(t, db, source.SourceID, "a-age", "traits.age", false)
+	later := source.UpdatedAt.Add(time.Hour)
+
+	for _, id := range []struct{ sourceID, orgID string }{
+		{uuid.New().String(), testOrgID}, {source.SourceID, "org-2"},
+	} {
+		stored, err := ReplaceSourcePermissions(ctx, id.sourceID, id.orgID, nil, later)
+		require.NoError(t, err)
+		assert.Nil(t, stored)
+		stored, err = PatchSourcePermissions(ctx, id.sourceID, id.orgID, nil, []string{"traits.age"}, later)
+		require.NoError(t, err)
+		assert.Nil(t, stored)
+	}
+	assert.Equal(t, 1, count(t, db, "source_attribute_permissions"), "nothing removed")
+	assert.Equal(t, source.UpdatedAt, sourceUpdatedAt(t, source.SourceID), "updated_at not set")
+}
+
+// TestDeletingASchemaAttributeRemovesItsPermission checks the foreign key from the permission to the schema.
+func TestDeletingASchemaAttributeRemovesItsPermission(t *testing.T) {
+	db := newTestDB(t)
+	source := newSource(testOrgID, "Mobile App")
+	addSourceWithKey(t, source)
+	addPermission(t, db, source.SourceID, "a-age", "traits.age", false)
+	addPermission(t, db, source.SourceID, "a-tier", "traits.tier", false)
+
+	_, err := db.Exec("DELETE FROM profile_schema WHERE attribute_id = ?", "a-age")
+	require.NoError(t, err)
+
+	stored, err := GetSourcePermissions(context.Background(), source.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, []model.SourcePermission{{Attribute: "traits.tier", Read: true}}, stored)
+}
+
+// TestReplaceSourcePermissionsRollsBack checks that a failed insert keeps the old permissions: an attribute ID that
+// is not in the schema fails its foreign key after the old rows were deleted.
+func TestReplaceSourcePermissionsRollsBack(t *testing.T) {
+	db := newTestDB(t)
+	source := newSource(testOrgID, "Mobile App")
+	addSourceWithKey(t, source)
+	addPermission(t, db, source.SourceID, "a-age", "traits.age", false)
+
+	_, err := ReplaceSourcePermissions(context.Background(), source.SourceID, testOrgID, []PermissionRecord{
+		{Attribute: "traits.gone", AttributeID: "a-gone", Read: true},
+	}, source.UpdatedAt.Add(time.Hour))
+	require.Error(t, err)
+
+	stored, err := GetSourcePermissions(context.Background(), source.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, []model.SourcePermission{{Attribute: "traits.age", Read: true}}, stored)
+	assert.Equal(t, source.UpdatedAt, sourceUpdatedAt(t, source.SourceID))
 }

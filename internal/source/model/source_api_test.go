@@ -97,3 +97,22 @@ func TestSourceAPIKeyEntryShowsTheKeyValueOnlyWhenSet(t *testing.T) {
 	assert.Equal(t, []string{"key_id", "key_value", "latest"},
 		keysOf(t, SourceAPIKeyEntry{KeyID: "5b1e9c3a-7d2f-4e8b-9a6c-2f4d8e1b7c35", Latest: true, KeyValue: "cds_sk_x"}))
 }
+
+func TestSourcePermissionNeedsEveryField(t *testing.T) {
+	var p SourcePermission
+	require.NoError(t, json.Unmarshal([]byte(`{"attribute":"traits.tier","read":true,"write":false}`), &p))
+	assert.Equal(t, SourcePermission{Attribute: "traits.tier", Read: true}, p)
+
+	for body, field := range map[string]string{
+		`{"read":true,"write":true}`:                           "attribute",
+		`{"attribute":"traits.tier","write":true}`:             "read",
+		`{"attribute":"traits.tier","read":true,"write":null}`: "write",
+	} {
+		var missing *MissingPermissionField
+		require.ErrorAs(t, json.Unmarshal([]byte(body), &p), &missing, body)
+		assert.Equal(t, field, missing.Field, body)
+	}
+
+	err := json.Unmarshal([]byte(`{"attribute":"traits.tier","read":true,"write":true,"note":1}`), &p)
+	assert.EqualError(t, err, `json: unknown field "note"`)
+}

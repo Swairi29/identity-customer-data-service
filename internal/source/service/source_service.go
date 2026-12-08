@@ -48,6 +48,11 @@ type SourceServiceInterface interface {
 	CreateSourceAPIKey(ctx context.Context, org orgModel.Ref, sourceID string) (*model.SourceAPIKeyList, error)
 	GetSourceAPIKeys(ctx context.Context, org orgModel.Ref, sourceID string) (*model.SourceAPIKeyList, error)
 	DeleteSourceAPIKey(ctx context.Context, org orgModel.Ref, keyID string) error
+	GetSourcePermissions(ctx context.Context, org orgModel.Ref, sourceID string) (*model.SourcePermissionList, error)
+	PutSourcePermissions(ctx context.Context, org orgModel.Ref, sourceID string,
+		req model.SourcePermissionList) (*model.SourcePermissionList, error)
+	PatchSourcePermissions(ctx context.Context, org orgModel.Ref, sourceID string,
+		req model.SourcePermissionList) (*model.SourcePermissionList, error)
 }
 
 // SourceService is the default implementation.
@@ -238,6 +243,79 @@ func (s *SourceService) DeleteSourceAPIKey(ctx context.Context, org orgModel.Ref
 		return errors2.NewClientError(errors2.SourceLastAPIKey, http.StatusConflict)
 	}
 	return err
+}
+
+// GetSourcePermissions returns the permissions of a source of the organization, sorted by attribute. A child
+// organization sees only its own sources: one of its parent is not found.
+func (s *SourceService) GetSourcePermissions(ctx context.Context, org orgModel.Ref,
+	sourceID string) (*model.SourcePermissionList, error) {
+	source, err := store.GetSource(ctx, sourceID, org.ID)
+	if err != nil {
+		return nil, err
+	}
+	if source == nil {
+		return nil, sourceNotFound(org, sourceID)
+	}
+	permissions, err := store.GetSourcePermissions(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	return &model.SourcePermissionList{Permissions: permissions}, nil
+}
+
+// PutSourcePermissions replaces every permission of a source of the organization with the list sent, in one
+// transaction, and returns the stored list. A child organization cannot change one. An entry with read: false and
+// write: false grants nothing and is not stored, so an empty list removes every permission. The body is checked
+// before the source is looked up, so a bad body is a 400 even for a source that does not exist.
+func (s *SourceService) PutSourcePermissions(ctx context.Context, org orgModel.Ref, sourceID string,
+	req model.SourcePermissionList) (*model.SourcePermissionList, error) {
+	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
+		return nil, err
+	}
+	if req.Permissions == nil {
+		return nil, invalidRequest(permissionsRequired)
+	}
+	changes, err := resolvePermissions(ctx, org.ID, req.Permissions)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := store.ReplaceSourcePermissions(ctx, sourceID, org.ID, changes.grants, now())
+	return permissionListOf(org, sourceID, stored, err)
+}
+
+// PatchSourcePermissions changes only the attributes sent, in one transaction, and returns the full stored list:
+// an entry that grants something is added or replaces the stored one, and an entry with read: false and
+// write: false removes the attribute. A child organization cannot change one. The list must not be empty.
+func (s *SourceService) PatchSourcePermissions(ctx context.Context, org orgModel.Ref, sourceID string,
+	req model.SourcePermissionList) (*model.SourcePermissionList, error) {
+	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
+		return nil, err
+	}
+	if req.Permissions == nil {
+		return nil, invalidRequest(permissionsRequired)
+	}
+	if len(req.Permissions) == 0 {
+		return nil, invalidRequest(permissionsEmpty)
+	}
+	changes, err := resolvePermissions(ctx, org.ID, req.Permissions)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := store.PatchSourcePermissions(ctx, sourceID, org.ID, changes.grants, changes.removes, now())
+	return permissionListOf(org, sourceID, stored, err)
+}
+
+// permissionListOf builds the response of a permission change from what the store returned: nil permissions
+// mean the organization has no source with this ID.
+func permissionListOf(org orgModel.Ref, sourceID string, stored []model.SourcePermission,
+	err error) (*model.SourcePermissionList, error) {
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil {
+		return nil, sourceNotFound(org, sourceID)
+	}
+	return &model.SourcePermissionList{Permissions: stored}, nil
 }
 
 // newKey makes a new API key created at createdAt. It returns the record to store, which holds only the hash, and

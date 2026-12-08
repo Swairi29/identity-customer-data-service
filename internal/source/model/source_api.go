@@ -18,7 +18,12 @@
 
 package model
 
-import "time"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"time"
+)
 
 // The request and response bodies of the Sources API. The stored row and the type constants are in source.go.
 
@@ -57,6 +62,42 @@ type SourcePermission struct {
 	Attribute string `json:"attribute"`
 	Read      bool   `json:"read"`
 	Write     bool   `json:"write"`
+}
+
+// MissingPermissionField is the error of a permission entry that leaves out attribute, read or write, or sends one
+// as null. The contract makes all three required, and a bool left out would otherwise read as false.
+type MissingPermissionField struct {
+	Field string
+}
+
+func (e *MissingPermissionField) Error() string {
+	return fmt.Sprintf("Each permission must have attribute, read and write; '%s' is missing.", e.Field)
+}
+
+// UnmarshalJSON reads a permission entry and refuses one that is missing a field. It refuses an unknown field
+// itself, because the DisallowUnknownFields of the decoder of the whole body does not reach a type with its own
+// UnmarshalJSON.
+func (p *SourcePermission) UnmarshalJSON(data []byte) error {
+	var fields struct {
+		Attribute *string `json:"attribute"`
+		Read      *bool   `json:"read"`
+		Write     *bool   `json:"write"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&fields); err != nil {
+		return err
+	}
+	switch {
+	case fields.Attribute == nil:
+		return &MissingPermissionField{Field: "attribute"}
+	case fields.Read == nil:
+		return &MissingPermissionField{Field: "read"}
+	case fields.Write == nil:
+		return &MissingPermissionField{Field: "write"}
+	}
+	*p = SourcePermission{Attribute: *fields.Attribute, Read: *fields.Read, Write: *fields.Write}
+	return nil
 }
 
 // SourcePermissionList is the body and the response of /sources/{sourceId}/permissions.

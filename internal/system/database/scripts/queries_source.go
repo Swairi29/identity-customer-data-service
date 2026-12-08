@@ -80,3 +80,22 @@ var LockSourceAPIKey = newQuery("CDS-SRC-10",
 
 // DeleteSourceAPIKey deletes an API key of an organization.
 var DeleteSourceAPIKey = newQuery("CDS-SRC-11", `DELETE FROM source_api_keys WHERE key_id = $1 AND org_id = $2`)
+
+// The permission statements take no org_id: they run only in a transaction that has found and locked the source in
+// its organization with LockSource.
+
+// DeleteSourcePermissions deletes every permission of a source.
+var DeleteSourcePermissions = newQuery("CDS-SRC-12",
+	`DELETE FROM source_attribute_permissions WHERE source_id = $1`)
+
+// InsertSourcePermission stores what a source may do with one attribute.
+var InsertSourcePermission = newQuery("CDS-SRC-13",
+	`INSERT INTO source_attribute_permissions (source_id, attribute, attribute_id, org_id, can_read, can_write)
+	VALUES ($1, $2, $3, $4, $5, $6)`)
+
+// DeleteSourcePermission deletes the permission of a source on one attribute.
+var DeleteSourcePermission = newQuery("CDS-SRC-14",
+	`DELETE FROM source_attribute_permissions WHERE source_id = $1 AND attribute = $2`)
+
+// TouchSource sets the updated_at of a source of an organization, for a change of its permissions.
+var TouchSource = newQuery("CDS-SRC-15", `UPDATE sources SET updated_at = $1 WHERE source_id = $2 AND org_id = $3`)

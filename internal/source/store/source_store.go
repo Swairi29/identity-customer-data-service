@@ -22,6 +22,8 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/wso2/identity-customer-data-service/internal/source/model"
@@ -50,6 +52,15 @@ type KeyRecord struct {
 	KeyID     string
 	Hash      string
 	CreatedAt time.Time
+}
+
+// PermissionRecord is a permission as CDS stores it: the attribute path of the contract and the ID of the schema
+// attribute it names, whose delete removes the permission.
+type PermissionRecord struct {
+	Attribute   string
+	AttributeID string
+	Read        bool
+	Write       bool
 }
 
 // serverError builds the error of a failed statement. The description is for the log; it never holds a key value
@@ -231,6 +242,13 @@ func GetSourcePermissions(ctx context.Context, sourceID string) ([]model.SourceP
 	if err != nil {
 		return nil, err
 	}
+	return permissionsOf(results), nil
+}
+
+// permissionsOf reads the rows of GetSourcePermissions. It sorts them again in Go: the query's ORDER BY follows
+// the collation of the database, which on Postgres can skip "_" and "." when it compares, so only a sort here
+// gives the same order on every database.
+func permissionsOf(results []map[string]interface{}) []model.SourcePermission {
 	permissions := make([]model.SourcePermission, 0, len(results))
 	for _, row := range results {
 		permissions = append(permissions, model.SourcePermission{
@@ -239,7 +257,93 @@ func GetSourcePermissions(ctx context.Context, sourceID string) ([]model.SourceP
 			Write:     rows.Bool(row, "can_write"),
 		})
 	}
-	return permissions, nil
+	slices.SortFunc(permissions, func(a, b model.SourcePermission) int {
+		return strings.Compare(a.Attribute, b.Attribute)
+	})
+	return permissions
+}
+
+// ReplaceSourcePermissions replaces every permission of a source of the organization with grants, in one
+// transaction, and sets the source's updated_at. It returns the stored permissions, sorted; nil when the
+// organization has no source with this ID, and then nothing is changed.
+func ReplaceSourcePermissions(ctx context.Context, sourceID, orgID string, grants []PermissionRecord,
+	updatedAt time.Time) ([]model.SourcePermission, error) {
+	return changePermissions(ctx, sourceID, orgID, updatedAt, func(tx *dbmodel.Tx) error {
+		if _, err := tx.ExecContext(ctx, scripts.DeleteSourcePermissions, sourceID); err != nil {
+			return serverError(errors2.SourcePermissions, "Failed to delete the permissions of the source.", err)
+		}
+		return insertPermissions(ctx, tx, sourceID, orgID, grants)
+	})
+}
+
+// PatchSourcePermissions stores grants, removes the permissions on the attributes in removes and leaves the
+// others, in one transaction, and sets the source's updated_at. A grant replaces a stored permission on the same
+// attribute. Removing an attribute the source has no permission on is not an error. It returns the stored
+// permissions, sorted; nil when the organization has no source with this ID, and then nothing is changed.
+func PatchSourcePermissions(ctx context.Context, sourceID, orgID string, grants []PermissionRecord, removes []string,
+	updatedAt time.Time) ([]model.SourcePermission, error) {
+	return changePermissions(ctx, sourceID, orgID, updatedAt, func(tx *dbmodel.Tx) error {
+		// A grant is a delete and an insert, which works the same on every database. The lock on the source
+		// keeps another change from coming in between.
+		attributes := slices.Clone(removes)
+		for _, grant := range grants {
+			attributes = append(attributes, grant.Attribute)
+		}
+		for _, attribute := range attributes {
+			if _, err := tx.ExecContext(ctx, scripts.DeleteSourcePermission, sourceID, attribute); err != nil {
+				return serverError(errors2.SourcePermissions, "Failed to delete a permission of the source.", err)
+			}
+		}
+		return insertPermissions(ctx, tx, sourceID, orgID, grants)
+	})
+}
+
+// changePermissions runs change in one transaction that first locks the source's row, so two changes of the
+// permissions of the same source wait for each other. Then it sets updated_at and reads the permissions back.
+// It returns nil, and runs nothing more, when the organization has no source with this ID.
+func changePermissions(ctx context.Context, sourceID, orgID string, updatedAt time.Time,
+	change func(tx *dbmodel.Tx) error) ([]model.SourcePermission, error) {
+	var stored []model.SourcePermission
+	err := inTx(ctx, errors2.SourcePermissions, "change the permissions of a source", func(tx *dbmodel.Tx) error {
+		txCtx := dbmodel.ContextWithTx(ctx, tx)
+		locked, err := query(txCtx, errors2.SourcePermissions, "Failed to lock the source.", scripts.LockSource,
+			sourceID, orgID)
+		if err != nil {
+			return err
+		}
+		if len(locked) == 0 {
+			return nil
+		}
+		if err := change(tx); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, scripts.TouchSource, updatedAt, sourceID, orgID); err != nil {
+			return serverError(errors2.SourcePermissions, "Failed to set the updated_at of the source.", err)
+		}
+		results, err := query(txCtx, errors2.SourcePermissions, "Failed to read the permissions of the source.",
+			scripts.GetSourcePermissions, sourceID)
+		if err != nil {
+			return err
+		}
+		stored = permissionsOf(results)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return stored, nil
+}
+
+// insertPermissions stores the grants of a source inside a transaction. A schema attribute deleted after it was
+// checked fails its foreign key here, and the whole transaction is rolled back.
+func insertPermissions(ctx context.Context, tx *dbmodel.Tx, sourceID, orgID string, grants []PermissionRecord) error {
+	for _, grant := range grants {
+		if _, err := tx.ExecContext(ctx, scripts.InsertSourcePermission, sourceID, grant.Attribute,
+			grant.AttributeID, orgID, grant.Read, grant.Write); err != nil {
+			return serverError(errors2.SourcePermissions, "Failed to store a permission of the source.", err)
+		}
+	}
+	return nil
 }
 
 // GetSourceAPIKeys returns the key IDs of a source of the organization, the latest first. It returns an empty list

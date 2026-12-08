@@ -20,7 +20,9 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -218,16 +220,81 @@ func (h *SourceHandler) DeleteSourceAPIKey(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// GetSourcePermissions handles GET /sources/{sourceId}/permissions. It answers 200 with the permissions of the
+// source, sorted by attribute, or {"permissions": []}.
+func (h *SourceHandler) GetSourcePermissions(w http.ResponseWriter, r *http.Request) {
+	org, ok := organizationOf(w, r, "source:view")
+	if !ok {
+		return
+	}
+
+	sourceID, ok := sourceIDOf(w, r)
+	if !ok {
+		return
+	}
+
+	permissions, err := provider.NewSourceProvider().GetSourceService().GetSourcePermissions(r.Context(), org,
+		sourceID)
+	if err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	utils.RespondJSON(w, http.StatusOK, permissions, "source")
+}
+
+// PutSourcePermissions handles PUT /sources/{sourceId}/permissions. It answers 200 with the stored list.
+func (h *SourceHandler) PutSourcePermissions(w http.ResponseWriter, r *http.Request) {
+	h.changePermissions(w, r, provider.NewSourceProvider().GetSourceService().PutSourcePermissions)
+}
+
+// PatchSourcePermissions handles PATCH /sources/{sourceId}/permissions. It answers 200 with the full stored list.
+func (h *SourceHandler) PatchSourcePermissions(w http.ResponseWriter, r *http.Request) {
+	h.changePermissions(w, r, provider.NewSourceProvider().GetSourceService().PatchSourcePermissions)
+}
+
+// changePermissions runs what PUT and PATCH of the permissions share: the checks, the body, and change, which is
+// the service method of the one or the other.
+func (h *SourceHandler) changePermissions(w http.ResponseWriter, r *http.Request,
+	change func(ctx context.Context, org orgModel.Ref, sourceID string,
+		req model.SourcePermissionList) (*model.SourcePermissionList, error)) {
+	org, ok := organizationOf(w, r, "source:update")
+	if !ok {
+		return
+	}
+
+	sourceID, ok := sourceIDOf(w, r)
+	if !ok {
+		return
+	}
+
+	var req model.SourcePermissionList
+	if !decodeBody(w, r, &req) {
+		return
+	}
+
+	permissions, err := change(r.Context(), org, sourceID, req)
+	if err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	utils.RespondJSON(w, http.StatusOK, permissions, "source")
+}
+
 // decodeBody reads the JSON body of a request into v, refusing a field v does not have. When the body cannot be
 // read, it writes the 400 and returns false.
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(v); err != nil {
+		description := utils.HandleDecodeError(err, "source")
+		var missing *model.MissingPermissionField
+		if errors.As(err, &missing) {
+			description = missing.Error()
+		}
 		utils.HandleError(w, errors2.NewClientError(errors2.ErrorMessage{
 			Code:        errors2.InvalidSourceRequest.Code,
 			Message:     errors2.InvalidSourceRequest.Message,
-			Description: utils.HandleDecodeError(err, "source"),
+			Description: description,
 		}, http.StatusBadRequest))
 		return false
 	}

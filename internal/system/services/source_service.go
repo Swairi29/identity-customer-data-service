@@ -53,6 +53,11 @@ func NewSourceService(mux *http.ServeMux) *SourceService {
 	s.mux.HandleFunc("GET "+base+"/sources/rotate-key", s.handler.GetSourceAPIKeys)
 	s.mux.HandleFunc("DELETE "+base+"/sources/rotate-key/{keyId}",
 		audit.Wrap(audit.SourceAPIKeyDelete, s.handler.DeleteSourceAPIKey))
+	s.mux.HandleFunc("GET "+base+"/sources/{sourceId}/permissions", s.handler.GetSourcePermissions)
+	s.mux.HandleFunc("PUT "+base+"/sources/{sourceId}/permissions",
+		audit.Wrap(audit.SourcePermissionUpdate, s.handler.PutSourcePermissions))
+	s.mux.HandleFunc("PATCH "+base+"/sources/{sourceId}/permissions",
+		audit.Wrap(audit.SourcePermissionUpdate, s.handler.PatchSourcePermissions))
 
 	return s
 }

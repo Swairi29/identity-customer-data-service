@@ -154,6 +154,9 @@ func TestSourceRoutes(t *testing.T) {
 		{http.MethodPost, "/sources/rotate-key"},
 		{http.MethodGet, "/sources/rotate-key"},
 		{http.MethodDelete, "/sources/rotate-key/k-1"},
+		{http.MethodGet, "/sources/s-1/permissions"},
+		{http.MethodPut, "/sources/s-1/permissions"},
+		{http.MethodPatch, "/sources/s-1/permissions"},
 	})
 
 	// The literal rotate-key paths win over {sourceId}, so each reaches the key handler, not a source handler.

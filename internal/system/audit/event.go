@@ -51,6 +51,7 @@ const (
 	TargetServiceCredentials           = "service_credentials"
 	TargetSource                       = "source"
 	TargetSourceAPIKey                 = "source_api_key"
+	TargetSourcePermission             = "source_permission"
 )
 
 // Event describes one audited operation. Its name is always "<target type>.<action>", so the name
@@ -151,4 +152,8 @@ var (
 	// source_id detail and sets the ID of the new key with SetTargetID.
 	SourceAPIKeyCreate = Event{TargetType: TargetSourceAPIKey, Action: ActionCreate}
 	SourceAPIKeyDelete = Event{TargetType: TargetSourceAPIKey, Action: ActionDelete, IDParam: "keyId"}
+
+	// Permissions of sources. PUT and PATCH both change the permissions, so both record this event; the target ID
+	// is the source.
+	SourcePermissionUpdate = Event{TargetType: TargetSourcePermission, Action: ActionUpdate, IDParam: "sourceId"}
 )
