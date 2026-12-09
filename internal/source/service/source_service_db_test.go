@@ -183,9 +183,6 @@ func TestAddSourceRefusesAnInvalidRequest(t *testing.T) {
 		"empty icon":       {valid(`, "icon_url": ""`), invalid},
 		"null icon":        {valid(`, "icon_url": null`), invalid},
 		"null permissions": {valid(`, "permissions": null`), invalid},
-		"permissions not supported yet": {
-			valid(`, "permissions": [{"attribute": "traits.age", "read": true, "write": false}]`),
-			errors2.InvalidSourcePermission.Code},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -209,6 +206,45 @@ func TestAddSourceAcceptsTheLimits(t *testing.T) {
 	empty := decode(t, `{"name": "Web", "type": "WEBHOOK", "description": "d", "permissions": []}`)
 	_, err = env.svc.AddSource(env.ctx, env.org, empty)
 	require.NoError(t, err, "an empty permission list is accepted")
+}
+
+func TestAddSourceWithPermissions(t *testing.T) {
+	env := newSourceEnv(t)
+	env.addAttribute(t, constants.Traits, "traits.tier", "")
+	env.addAttribute(t, constants.Traits, "traits.age", "")
+
+	created, err := env.svc.AddSource(env.ctx, env.org, decode(t, `{"name": "n", "type": "WEBHOOK",
+		"description": "d", "permissions": [
+		{"attribute": "traits.tier", "read": true, "write": true},
+		{"attribute": "traits.age", "read": true, "write": false},
+		{"attribute": "traits.not_in_schema", "read": false, "write": false}]}`))
+	require.NoError(t, err)
+	assert.Equal(t, []model.SourcePermission{
+		{Attribute: "traits.age", Read: true},
+		{Attribute: "traits.tier", Read: true, Write: true},
+	}, created.Permissions, "sorted; the all-false entry is not stored")
+
+	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, created.SourceDetails, *got, "the 201 lists what is stored")
+}
+
+// TestAddSourceRefusesABadPermission checks that a permission the schema refuses creates nothing, and that it is a
+// 400 even when the name is taken: the request is checked before it is compared with other sources.
+func TestAddSourceRefusesABadPermission(t *testing.T) {
+	env := newSourceEnv(t)
+	bad := `{"name": "Mobile App", "type": "WEBHOOK", "description": "d",
+		"permissions": [{"attribute": "traits.age", "read": true, "write": false}]}`
+
+	_, err := env.svc.AddSource(env.ctx, env.org, decode(t, bad))
+	requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourcePermission.Code)
+	assert.Zero(t, env.count(t, "sources"), "no source")
+	assert.Zero(t, env.count(t, "source_api_keys"), "no key")
+
+	_, err = env.svc.AddSource(env.ctx, env.org, validRequest())
+	require.NoError(t, err)
+	_, err = env.svc.AddSource(env.ctx, env.org, decode(t, bad))
+	requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourcePermission.Code)
 }
 
 func TestAddSourceNameConflict(t *testing.T) {
@@ -409,18 +445,36 @@ func TestPatchSourceIcon(t *testing.T) {
 	assert.Equal(t, "Mobile App v2", updated.Name, "the earlier rename is kept")
 }
 
-func TestPatchSourceEmptyPermissionsSetsOnlyUpdatedAt(t *testing.T) {
+// TestPatchSourcePermissions checks that permissions sent on a patch replace the whole list, that [] removes them
+// all, and that a patch without permissions leaves them.
+func TestPatchSourcePermissions(t *testing.T) {
 	env := newSourceEnv(t)
-	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
+	env.addAttribute(t, constants.Traits, "traits.tier", "")
+	env.addAttribute(t, constants.Traits, "traits.age", "")
+	created, err := env.svc.AddSource(env.ctx, env.org,
+		decode(t, `{"name": "Mobile App", "type": "APPLICATION", "description": "d",
+			"permissions": [{"attribute": "traits.tier", "read": true, "write": true}]}`))
 	require.NoError(t, err)
+
+	updated, err := env.patch(t, env.org, created.SourceID, `{"name": "Mobile App v2"}`)
+	require.NoError(t, err)
+	assert.Equal(t, created.Permissions, updated.Permissions, "a patch without permissions leaves them")
+
+	updated, err = env.patch(t, env.org, created.SourceID,
+		`{"permissions": [{"attribute": "traits.age", "read": true, "write": false}]}`)
+	require.NoError(t, err)
+	assert.Equal(t, []model.SourcePermission{{Attribute: "traits.age", Read: true}}, updated.Permissions,
+		"the list replaces the old one")
+	assert.Equal(t, "Mobile App v2", updated.Name, "a field not sent is kept")
 	time.Sleep(2 * time.Millisecond)
 
-	updated, err := env.patch(t, env.org, created.SourceID, `{"permissions": []}`)
+	emptied, err := env.patch(t, env.org, created.SourceID, `{"permissions": []}`)
 	require.NoError(t, err)
-	assert.Equal(t, created.Name, updated.Name)
-	assert.Equal(t, created.Description, updated.Description)
-	assert.Empty(t, updated.Permissions)
-	assert.True(t, updated.UpdatedAt.After(created.UpdatedAt), "updated_at is set on every successful patch")
+	assert.Equal(t, []model.SourcePermission{}, emptied.Permissions, "[] removes every permission")
+	assert.True(t, emptied.UpdatedAt.After(updated.UpdatedAt), "a change of permissions sets updated_at")
+	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, emptied.SourceDetails, *got, "a read returns what the patch returned")
 }
 
 func TestPatchSourceName(t *testing.T) {
@@ -516,8 +570,9 @@ func TestPatchSourceRefusesAnInvalidBody(t *testing.T) {
 		_, err := env.patch(t, env.org, created.SourceID, body)
 		requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourceRequest.Code)
 	}
+	// traits.tier is not in the schema: the name sent with it is not changed either.
 	_, err = env.patch(t, env.org, created.SourceID,
-		`{"permissions": [{"attribute": "traits.tier", "read": true, "write": false}]}`)
+		`{"name": "Changed", "permissions": [{"attribute": "traits.tier", "read": true, "write": false}]}`)
 	requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourcePermission.Code)
 
 	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)

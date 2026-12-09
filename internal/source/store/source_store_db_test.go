@@ -96,7 +96,7 @@ func TestAddAndGetSource(t *testing.T) {
 	source.IconURL = testIconURL
 	key, value := newKey(t)
 
-	require.NoError(t, AddSource(ctx, source, key))
+	require.NoError(t, AddSource(ctx, source, key, nil))
 
 	got, err := GetSource(ctx, source.SourceID, testOrgID)
 	require.NoError(t, err)
@@ -115,7 +115,7 @@ func TestAddSourceWithoutIconStoresNull(t *testing.T) {
 	db := newTestDB(t)
 	source := newSource(testOrgID, "Mobile App")
 	key, _ := newKey(t)
-	require.NoError(t, AddSource(context.Background(), source, key))
+	require.NoError(t, AddSource(context.Background(), source, key, nil))
 
 	var icon sql.NullString
 	require.NoError(t, db.QueryRow("SELECT icon_url FROM sources WHERE source_id = ?", source.SourceID).Scan(&icon))
@@ -127,18 +127,18 @@ func TestAddSourceNameTaken(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
 	key, _ := newKey(t)
-	require.NoError(t, AddSource(ctx, newSource(testOrgID, "Mobile App"), key))
+	require.NoError(t, AddSource(ctx, newSource(testOrgID, "Mobile App"), key, nil))
 
 	key2, _ := newKey(t)
-	err := AddSource(ctx, newSource(testOrgID, "Mobile App"), key2)
+	err := AddSource(ctx, newSource(testOrgID, "Mobile App"), key2, nil)
 	assert.ErrorIs(t, err, ErrNameTaken)
 	assert.Equal(t, 1, count(t, db, "sources"), "the second source is not stored")
 	assert.Equal(t, 1, count(t, db, "source_api_keys"), "nor its key")
 
 	key3, _ := newKey(t)
-	assert.NoError(t, AddSource(ctx, newSource(testOrgID, "mobile app"), key3), "names are case-sensitive")
+	assert.NoError(t, AddSource(ctx, newSource(testOrgID, "mobile app"), key3, nil), "names are case-sensitive")
 	key4, _ := newKey(t)
-	assert.NoError(t, AddSource(ctx, newSource("org-2", "Mobile App"), key4), "another organization may use it")
+	assert.NoError(t, AddSource(ctx, newSource("org-2", "Mobile App"), key4, nil), "another organization may use it")
 }
 
 // TestAddSourceRollsBack makes the key insert fail after the source insert, and checks that the source is not kept.
@@ -146,10 +146,10 @@ func TestAddSourceRollsBack(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
 	key, _ := newKey(t)
-	require.NoError(t, AddSource(ctx, newSource(testOrgID, "Mobile App"), key))
+	require.NoError(t, AddSource(ctx, newSource(testOrgID, "Mobile App"), key, nil))
 
 	sameHash := KeyRecord{KeyID: uuid.New().String(), Hash: key.Hash, CreatedAt: key.CreatedAt}
-	err := AddSource(ctx, newSource(testOrgID, "Web App"), sameHash)
+	err := AddSource(ctx, newSource(testOrgID, "Web App"), sameHash, nil)
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrNameTaken, "a repeated key hash is not a name conflict")
 	assert.Equal(t, 1, count(t, db, "sources"), "the source of the failed key is rolled back")
@@ -160,7 +160,7 @@ func TestGetSourceNotFound(t *testing.T) {
 	ctx := context.Background()
 	source := newSource(testOrgID, "Mobile App")
 	key, _ := newKey(t)
-	require.NoError(t, AddSource(ctx, source, key))
+	require.NoError(t, AddSource(ctx, source, key, nil))
 
 	got, err := GetSource(ctx, uuid.New().String(), testOrgID)
 	require.NoError(t, err)
@@ -176,7 +176,7 @@ func TestGetSourcePermissions(t *testing.T) {
 	ctx := context.Background()
 	source := newSource(testOrgID, "Mobile App")
 	key, _ := newKey(t)
-	require.NoError(t, AddSource(ctx, source, key))
+	require.NoError(t, AddSource(ctx, source, key, nil))
 
 	permissions, err := GetSourcePermissions(ctx, source.SourceID)
 	require.NoError(t, err)
@@ -234,11 +234,11 @@ func TestGetAllSources(t *testing.T) {
 			source.IconURL = testIconURL
 		}
 		key, _ := newKey(t)
-		require.NoError(t, AddSource(ctx, source, key))
+		require.NoError(t, AddSource(ctx, source, key, nil))
 		added = append(added, source)
 	}
 	key, _ := newKey(t)
-	require.NoError(t, AddSource(ctx, newSource("org-2", "Other"), key))
+	require.NoError(t, AddSource(ctx, newSource("org-2", "Other"), key, nil))
 
 	sources, err := GetAllSources(ctx, testOrgID)
 	require.NoError(t, err)
@@ -261,7 +261,7 @@ func TestGetAllSourcesTieBreak(t *testing.T) {
 		source := newSource(testOrgID, name)
 		source.CreatedAt, source.UpdatedAt = createdAt, createdAt
 		key, _ := newKey(t)
-		require.NoError(t, AddSource(ctx, source, key))
+		require.NoError(t, AddSource(ctx, source, key, nil))
 		ids = append(ids, source.SourceID)
 	}
 	sort.Strings(ids)
@@ -282,11 +282,11 @@ func TestDeleteSourceCascades(t *testing.T) {
 	ctx := context.Background()
 	source := newSource(testOrgID, "Mobile App")
 	key, _ := newKey(t)
-	require.NoError(t, AddSource(ctx, source, key))
+	require.NoError(t, AddSource(ctx, source, key, nil))
 	addPermission(t, db, source.SourceID, "a-1", "traits.age", false)
 	other := newSource(testOrgID, "Web App")
 	otherKey, _ := newKey(t)
-	require.NoError(t, AddSource(ctx, other, otherKey))
+	require.NoError(t, AddSource(ctx, other, otherKey, nil))
 	addPermission(t, db, other.SourceID, "a-2", "traits.tier", false)
 
 	require.NoError(t, DeleteSource(ctx, source.SourceID, testOrgID))
@@ -306,7 +306,7 @@ func TestDeleteSourceIsIdempotentAndScoped(t *testing.T) {
 	ctx := context.Background()
 	source := newSource(testOrgID, "Mobile App")
 	key, _ := newKey(t)
-	require.NoError(t, AddSource(ctx, source, key))
+	require.NoError(t, AddSource(ctx, source, key, nil))
 
 	assert.NoError(t, DeleteSource(ctx, uuid.New().String(), testOrgID), "an unknown ID is not an error")
 	assert.NoError(t, DeleteSource(ctx, source.SourceID, "org-2"), "nor is another organization's source")
@@ -322,7 +322,7 @@ func TestDeleteSourceIsIdempotentAndScoped(t *testing.T) {
 func addSourceWithKey(t *testing.T, source model.SourceRecord) string {
 	t.Helper()
 	key, _ := newKey(t)
-	require.NoError(t, AddSource(context.Background(), source, key))
+	require.NoError(t, AddSource(context.Background(), source, key, nil))
 	return key.KeyID
 }
 
@@ -335,7 +335,7 @@ func TestUpdateSource(t *testing.T) {
 	keyID := addSourceWithKey(t, source)
 	later := source.UpdatedAt.Add(time.Minute)
 
-	updated, err := UpdateSource(ctx, source.SourceID, testOrgID, func(r *model.SourceRecord) {
+	updated, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, func(r *model.SourceRecord) {
 		r.Name = "Mobile App v2"
 		r.UpdatedAt = later
 	})
@@ -363,7 +363,7 @@ func TestUpdateSourceRemovesTheIcon(t *testing.T) {
 	source.IconURL = testIconURL
 	addSourceWithKey(t, source)
 
-	_, err := UpdateSource(context.Background(), source.SourceID, testOrgID, func(r *model.SourceRecord) {
+	_, err := UpdateSource(context.Background(), source.SourceID, testOrgID, nil, func(r *model.SourceRecord) {
 		r.IconURL = ""
 	})
 	require.NoError(t, err)
@@ -385,11 +385,11 @@ func TestUpdateSourceNotFound(t *testing.T) {
 		r.Name = "Changed"
 	}
 
-	got, err := UpdateSource(ctx, uuid.New().String(), testOrgID, change)
+	got, err := UpdateSource(ctx, uuid.New().String(), testOrgID, nil, change)
 	require.NoError(t, err)
 	assert.Nil(t, got, "an unknown ID is not found")
 
-	got, err = UpdateSource(ctx, source.SourceID, "org-2", change)
+	got, err = UpdateSource(ctx, source.SourceID, "org-2", nil, change)
 	require.NoError(t, err)
 	assert.Nil(t, got, "another organization's source is not found")
 
@@ -407,7 +407,7 @@ func TestUpdateSourceNameTaken(t *testing.T) {
 	addSourceWithKey(t, taken)
 	addSourceWithKey(t, source)
 
-	_, err := UpdateSource(ctx, source.SourceID, testOrgID, func(r *model.SourceRecord) {
+	_, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, func(r *model.SourceRecord) {
 		r.Name = "Web App"
 		r.Description = "Changed too"
 		r.UpdatedAt = r.UpdatedAt.Add(time.Minute)
@@ -418,11 +418,12 @@ func TestUpdateSourceNameTaken(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, source, *stored, "nothing is changed, not even the other fields or updated_at")
 
-	updated, err := UpdateSource(ctx, source.SourceID, testOrgID, func(r *model.SourceRecord) { r.Name = "web app" })
+	renameToWebApp := func(r *model.SourceRecord) { r.Name = "web app" }
+	updated, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, renameToWebApp)
 	require.NoError(t, err)
 	assert.Equal(t, "web app", updated.Name, "names are case-sensitive")
 
-	updated, err = UpdateSource(ctx, source.SourceID, testOrgID, func(r *model.SourceRecord) { r.Name = "web app" })
+	updated, err = UpdateSource(ctx, source.SourceID, testOrgID, nil, renameToWebApp)
 	require.NoError(t, err)
 	assert.Equal(t, "web app", updated.Name, "a source may keep its own name")
 }
@@ -444,7 +445,7 @@ func TestUpdateSourceLosesNoChange(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := UpdateSource(ctx, source.SourceID, testOrgID, func(r *model.SourceRecord) {
+			_, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, func(r *model.SourceRecord) {
 				r.Description += "x"
 			})
 			errs <- err
@@ -474,7 +475,7 @@ func keyAt(t *testing.T, createdAt time.Time) KeyRecord {
 func sourceWithKeys(t *testing.T, source model.SourceRecord, first KeyRecord, more ...KeyRecord) []string {
 	t.Helper()
 	ctx := context.Background()
-	require.NoError(t, AddSource(ctx, source, first))
+	require.NoError(t, AddSource(ctx, source, first, nil))
 	ids := make([]string, 0, 1+len(more))
 	ids = append(ids, first.KeyID)
 	for _, key := range more {
@@ -524,7 +525,7 @@ func TestAddSourceAPIKey(t *testing.T) {
 	ctx := context.Background()
 	source := newSource(testOrgID, "Mobile App")
 	first := keyAt(t, source.CreatedAt)
-	require.NoError(t, AddSource(ctx, source, first))
+	require.NoError(t, AddSource(ctx, source, first, nil))
 	key, value := newKey(t)
 
 	got, err := AddSourceAPIKey(ctx, source.SourceID, testOrgID, key)
@@ -806,4 +807,66 @@ func TestReplaceSourcePermissionsRollsBack(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []model.SourcePermission{{Attribute: "traits.age", Read: true}}, stored)
 	assert.Equal(t, source.UpdatedAt, sourceUpdatedAt(t, source.SourceID))
+}
+
+// storedPermissions reads the permissions of a source as stored.
+func storedPermissions(t *testing.T, sourceID string) []model.SourcePermission {
+	t.Helper()
+	stored, err := GetSourcePermissions(context.Background(), sourceID)
+	require.NoError(t, err)
+	return stored
+}
+
+// TestAddSourceWithPermissions checks that the permissions are stored with the source, and that a permission that
+// fails rolls back the source and its key too: a bad permission on POST leaves nothing behind.
+func TestAddSourceWithPermissions(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	addAttribute(t, db, "a-tier", "traits.tier")
+	source := newSource(testOrgID, "Mobile App")
+	key, _ := newKey(t)
+
+	require.NoError(t, AddSource(ctx, source, key, []PermissionRecord{
+		{Attribute: "traits.tier", AttributeID: "a-tier", Read: true, Write: true},
+	}))
+	assert.Equal(t, []model.SourcePermission{{Attribute: "traits.tier", Read: true, Write: true}},
+		storedPermissions(t, source.SourceID))
+
+	// An attribute ID not in the schema fails its foreign key after the source and key inserts.
+	key2, _ := newKey(t)
+	err := AddSource(ctx, newSource(testOrgID, "Web App"), key2, []PermissionRecord{
+		{Attribute: "traits.gone", AttributeID: "a-gone", Read: true},
+	})
+	require.Error(t, err)
+	assert.Equal(t, 1, count(t, db, "sources"), "no second source")
+	assert.Equal(t, 1, count(t, db, "source_api_keys"), "no second key")
+	assert.Equal(t, 1, count(t, db, "source_attribute_permissions"), "no second permission")
+}
+
+// TestUpdateSourcePermissions checks the three cases of the permissions of an update: a list replaces them, nil
+// leaves them, and a name conflict changes nothing, the permissions included.
+func TestUpdateSourcePermissions(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	addSourceWithKey(t, newSource(testOrgID, "Web App"))
+	source := newSource(testOrgID, "Mobile App")
+	addSourceWithKey(t, source)
+	addPermission(t, db, source.SourceID, "a-old", "traits.old", false)
+	addAttribute(t, db, "a-tier", "traits.tier")
+	touch := func(r *model.SourceRecord) { r.UpdatedAt = r.UpdatedAt.Add(time.Minute) }
+
+	tier := []PermissionRecord{{Attribute: "traits.tier", AttributeID: "a-tier", Read: true}}
+	_, err := UpdateSource(ctx, source.SourceID, testOrgID, &tier, touch)
+	require.NoError(t, err)
+	want := []model.SourcePermission{{Attribute: "traits.tier", Read: true}}
+	assert.Equal(t, want, storedPermissions(t, source.SourceID), "the list replaces the old permissions")
+
+	_, err = UpdateSource(ctx, source.SourceID, testOrgID, nil, touch)
+	require.NoError(t, err)
+	assert.Equal(t, want, storedPermissions(t, source.SourceID), "nil leaves them")
+
+	none := []PermissionRecord{}
+	_, err = UpdateSource(ctx, source.SourceID, testOrgID, &none, func(r *model.SourceRecord) { r.Name = "Web App" })
+	assert.ErrorIs(t, err, ErrNameTaken)
+	assert.Equal(t, want, storedPermissions(t, source.SourceID), "a name conflict keeps them")
 }

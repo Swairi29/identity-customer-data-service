@@ -23,7 +23,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/wso2/identity-customer-data-service/internal/source/model"
@@ -121,9 +120,9 @@ func nullable(s string) interface{} {
 	return s
 }
 
-// AddSource stores a source and its first API key in one transaction. When the organization already has a
-// source with the name, nothing is stored and ErrNameTaken is returned.
-func AddSource(ctx context.Context, source model.SourceRecord, key KeyRecord) error {
+// AddSource stores a source, its first API key and its permissions in one transaction: if any of them fails,
+// nothing is stored. When the organization already has a source with the name, ErrNameTaken is returned.
+func AddSource(ctx context.Context, source model.SourceRecord, key KeyRecord, grants []PermissionRecord) error {
 	return inTx(ctx, errors2.AddSource, "add a source", func(tx *dbmodel.Tx) error {
 		if _, err := tx.ExecContext(ctx, scripts.InsertSource, source.SourceID, source.OrgID, source.Name,
 			string(source.Type), source.Description, nullable(source.IconURL), source.CreatedAt,
@@ -138,7 +137,7 @@ func AddSource(ctx context.Context, source model.SourceRecord, key KeyRecord) er
 			key.Hash, key.CreatedAt); err != nil {
 			return serverError(errors2.SourceAPIKey, "Failed to store the API key of the source.", err)
 		}
-		return nil
+		return insertPermissions(ctx, tx, source.SourceID, source.OrgID, grants)
 	})
 }
 
@@ -170,10 +169,11 @@ func sourceRecordOf(row map[string]interface{}) *model.SourceRecord {
 
 // UpdateSource changes a source of the organization in one transaction: it locks the source's row, lets change
 // set the new values on it, and writes them. The lock makes two changes of the same source wait for each other,
-// so neither overwrites a field the other changed. It returns the stored source; nil when the organization has
-// no source with this ID, and then nothing is written; or ErrNameTaken when another source of the organization
-// has the new name, and then nothing is changed.
-func UpdateSource(ctx context.Context, sourceID, orgID string,
+// so neither overwrites a field the other changed. permissions nil leaves the source's permissions as they are;
+// a list, possibly empty, replaces them all in the same transaction. It returns the stored source; nil when the
+// organization has no source with this ID, and then nothing is written; or ErrNameTaken when another source of
+// the organization has the new name, and then nothing is changed, the permissions included.
+func UpdateSource(ctx context.Context, sourceID, orgID string, permissions *[]PermissionRecord,
 	change func(source *model.SourceRecord)) (*model.SourceRecord, error) {
 	var updated *model.SourceRecord
 	err := inTx(ctx, errors2.UpdateSource, "update a source", func(tx *dbmodel.Tx) error {
@@ -196,6 +196,14 @@ func UpdateSource(ctx context.Context, sourceID, orgID string,
 				return ErrNameTaken
 			}
 			return serverError(errors2.UpdateSource, "Failed to update the source.", err)
+		}
+		if permissions != nil {
+			if _, err := tx.ExecContext(ctx, scripts.DeleteSourcePermissions, sourceID); err != nil {
+				return serverError(errors2.SourcePermissions, "Failed to delete the permissions of the source.", err)
+			}
+			if err := insertPermissions(ctx, tx, sourceID, orgID, *permissions); err != nil {
+				return err
+			}
 		}
 		updated = source
 		return nil
@@ -257,9 +265,7 @@ func permissionsOf(results []map[string]interface{}) []model.SourcePermission {
 			Write:     rows.Bool(row, "can_write"),
 		})
 	}
-	slices.SortFunc(permissions, func(a, b model.SourcePermission) int {
-		return strings.Compare(a.Attribute, b.Attribute)
-	})
+	model.SortPermissions(permissions)
 	return permissions
 }
 

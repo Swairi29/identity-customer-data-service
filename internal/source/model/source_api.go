@@ -22,6 +22,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -62,6 +64,14 @@ type SourcePermission struct {
 	Attribute string `json:"attribute"`
 	Read      bool   `json:"read"`
 	Write     bool   `json:"write"`
+}
+
+// SortPermissions sorts a permission list by attribute, comparing bytes, so a list is in the same order on every
+// database and in every response.
+func SortPermissions(permissions []SourcePermission) {
+	slices.SortFunc(permissions, func(a, b SourcePermission) int {
+		return strings.Compare(a.Attribute, b.Attribute)
+	})
 }
 
 // MissingPermissionField is the error of a permission entry that leaves out attribute, read or write, or sends one

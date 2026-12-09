@@ -69,8 +69,8 @@ func now() time.Time {
 	return time.Now().UTC().Truncate(time.Microsecond)
 }
 
-// AddSource creates a source with its first API key. A child organization cannot add one. The key value is in
-// the response and nowhere else: only its hash is stored.
+// AddSource creates a source with its first API key and its permissions, in one transaction. A child organization
+// cannot add one. The key value is in the response and nowhere else: only its hash is stored.
 func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref,
 	req model.SourceRequest) (*model.SourceCreated, error) {
 	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
@@ -79,6 +79,14 @@ func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref,
 	source, err := validateSourceRequest(req)
 	if err != nil {
 		return nil, err
+	}
+	// The permissions are checked after the body and before the insert, so a body with a bad permission and a
+	// taken name is a 400: nothing is compared with other sources until the request itself is valid.
+	var permissions permissionChanges
+	if req.Permissions.Set {
+		if permissions, err = resolvePermissions(ctx, org.ID, req.Permissions.Value); err != nil {
+			return nil, err
+		}
 	}
 
 	createdAt := now()
@@ -91,7 +99,8 @@ func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref,
 	source.CreatedAt = createdAt
 	source.UpdatedAt = createdAt
 
-	if err := store.AddSource(ctx, source, key); err != nil {
+	// Only the grants are stored: an entry with read: false and write: false is not stored.
+	if err := store.AddSource(ctx, source, key, permissions.grants); err != nil {
 		if errors.Is(err, store.ErrNameTaken) {
 			return nil, nameTaken(source.Name)
 		}
@@ -100,7 +109,7 @@ func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref,
 
 	return &model.SourceCreated{
 		SourceID:      source.SourceID,
-		SourceDetails: detailsOf(source, []model.SourcePermission{}),
+		SourceDetails: detailsOf(source, permissionsOf(permissions.grants)),
 		APIKeys:       keyEntries([]string{key.KeyID}, keyValue),
 	}, nil
 }
@@ -141,9 +150,10 @@ func (s *SourceService) DeleteSource(ctx context.Context, org orgModel.Ref, sour
 }
 
 // PatchSource changes the fields of a source that the patch sends, in one transaction, and returns the whole
-// source. A child organization cannot change one. updated_at is set on every successful patch; source_id, type,
-// created_at and the API keys never change. The body is checked before the source is looked up, so a bad body is
-// a 400 even for a source that does not exist.
+// source. A child organization cannot change one. permissions, when sent, replaces the whole list; [] removes
+// every permission. updated_at is set on every successful patch; source_id, type, created_at and the API keys
+// never change. The body, permissions included, is checked before the source is looked up, so a bad body is a
+// 400 even for a source that does not exist.
 func (s *SourceService) PatchSource(ctx context.Context, org orgModel.Ref, sourceID string,
 	patch model.SourcePatch) (*model.SourceUpdated, error) {
 	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
@@ -153,9 +163,19 @@ func (s *SourceService) PatchSource(ctx context.Context, org orgModel.Ref, sourc
 	if err != nil {
 		return nil, err
 	}
+	// nil leaves the stored permissions; a list, empty or not, replaces them. Only the grants are stored: an
+	// entry with read: false and write: false is not stored, as on POST and PUT.
+	var grants *[]store.PermissionRecord
+	if patch.Permissions.Set {
+		resolved, err := resolvePermissions(ctx, org.ID, patch.Permissions.Value)
+		if err != nil {
+			return nil, err
+		}
+		grants = &resolved.grants
+	}
 
 	updatedAt := now()
-	source, err := store.UpdateSource(ctx, sourceID, org.ID, func(source *model.SourceRecord) {
+	source, err := store.UpdateSource(ctx, sourceID, org.ID, grants, func(source *model.SourceRecord) {
 		if changes.Name != nil {
 			source.Name = *changes.Name
 		}
@@ -377,4 +397,17 @@ func detailsOf(source model.SourceRecord, permissions []model.SourcePermission) 
 		CreatedAt:   source.CreatedAt,
 		UpdatedAt:   source.UpdatedAt,
 	}
+}
+
+// permissionsOf builds the response list of stored grants, sorted as a read of the database returns them. It is
+// never nil, so a response shows "permissions": [] when there are none.
+func permissionsOf(grants []store.PermissionRecord) []model.SourcePermission {
+	permissions := make([]model.SourcePermission, 0, len(grants))
+	for _, grant := range grants {
+		permissions = append(permissions, model.SourcePermission{
+			Attribute: grant.Attribute, Read: grant.Read, Write: grant.Write,
+		})
+	}
+	model.SortPermissions(permissions)
+	return permissions
 }

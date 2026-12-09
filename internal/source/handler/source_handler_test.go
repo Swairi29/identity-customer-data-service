@@ -137,6 +137,27 @@ func TestAddSource(t *testing.T) {
 	assert.Contains(t, recorder.Body.String(), `"permissions":[]`)
 }
 
+// addTier stores the trait traits.tier in the profile schema of the organization, so a permission can name it.
+func (e *sourceHandlerEnv) addTier(t *testing.T) {
+	t.Helper()
+	_, err := e.db.Exec(`INSERT INTO profile_schema (attribute_id, scope, attribute_name, display_name, value_type,
+		merge_strategy, application_identifier, mutability, org_id)
+		VALUES ('a-tier', 'traits', 'traits.tier', 'Tier', 'string', 'overwrite', '', 'readWrite', ?)`, e.orgID)
+	require.NoError(t, err)
+}
+
+func TestAddSourceWithPermissions(t *testing.T) {
+	env := newSourceHandlerEnv(t)
+	env.addTier(t)
+
+	recorder := env.call(t, env.h.AddSource, http.MethodPost, env.auth.ValidToken,
+		`{"name":"Mobile App","type":"APPLICATION","description":"d",
+		"permissions":[{"attribute":"traits.tier","read":true,"write":true}]}`, "")
+	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(),
+		`"permissions":[{"attribute":"traits.tier","read":true,"write":true}]`)
+}
+
 func TestGetSource(t *testing.T) {
 	env := newSourceHandlerEnv(t)
 	_, created := env.add(t)
@@ -498,10 +519,7 @@ func TestSourceAPIKeyHandlersRefuseABadID(t *testing.T) {
 func TestSourcePermissionHandlers(t *testing.T) {
 	env := newSourceHandlerEnv(t)
 	_, created := env.add(t)
-	_, err := env.db.Exec(`INSERT INTO profile_schema (attribute_id, scope, attribute_name, display_name, value_type,
-		merge_strategy, application_identifier, mutability, org_id)
-		VALUES ('a-tier', 'traits', 'traits.tier', 'Tier', 'string', 'overwrite', '', 'readWrite', ?)`, env.orgID)
-	require.NoError(t, err)
+	env.addTier(t)
 
 	recorder := env.call(t, env.h.PutSourcePermissions, http.MethodPut, env.auth.ValidToken,
 		`{"permissions":[{"attribute":"traits.tier","read":true,"write":true}]}`, created.SourceID)

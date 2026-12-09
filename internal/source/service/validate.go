@@ -78,21 +78,10 @@ func invalidRequest(description string) error {
 }
 
 // checkPermissions applies the permissions rule that POST and PATCH share: a list that was sent cannot be null.
-// Permissions are stored from Part 7 on. Until then a list with items is refused rather than dropped, and an
-// empty list is accepted.
+// The entries themselves are checked against the profile schema by resolvePermissions.
 func checkPermissions(permissions model.Optional[[]model.SourcePermission]) error {
-	if !permissions.Set {
-		return nil
-	}
-	if permissions.Null {
+	if permissions.Set && permissions.Null {
 		return invalidRequest(permissionsNull)
-	}
-	if len(permissions.Value) > 0 {
-		return errors2.NewClientError(errors2.ErrorMessage{
-			Code:        errors2.InvalidSourcePermission.Code,
-			Message:     errors2.InvalidSourcePermission.Message,
-			Description: "Permissions are not supported yet.",
-		}, http.StatusBadRequest)
 	}
 	return nil
 }
