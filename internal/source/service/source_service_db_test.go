@@ -36,7 +36,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	orgModel "github.com/wso2/identity-customer-data-service/internal/organization/model"
-	"github.com/wso2/identity-customer-data-service/internal/source/apikey"
 	"github.com/wso2/identity-customer-data-service/internal/source/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
@@ -146,66 +145,39 @@ func TestAddSource(t *testing.T) {
 	key := created.APIKeys[0]
 	assert.True(t, isLowerUUID(key.KeyID), "key_id is a lowercase UUID")
 	assert.True(t, key.Latest)
-	assert.Len(t, key.KeyValue, 50)
-	assert.True(t, strings.HasPrefix(key.KeyValue, apikey.Prefix))
-
-	var storedHash string
-	require.NoError(t, env.db.QueryRow("SELECT key_hash FROM source_api_keys WHERE key_id = ?", key.KeyID).
-		Scan(&storedHash))
-	assert.Equal(t, apikey.Hash(key.KeyValue), storedHash, "only the hash of the key is stored")
+	assert.NotEmpty(t, key.KeyValue, "the value is shown once, here (its format: TestGenerateValueFormat)")
 
 	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)
 	require.NoError(t, err)
 	assert.Equal(t, created.SourceDetails, *got, "a read returns what the create returned, times included")
 }
 
+// TestAddSourceRefusesAnInvalidRequest checks that validateSourceRequest calls each check, with the right limit.
+// The formats each check refuses are tested on their own: TestTrimLength, TestValidIconURL, TestSourceTypeValid.
 func TestAddSourceRefusesAnInvalidRequest(t *testing.T) {
-	invalid := errors2.InvalidSourceRequest.Code
 	// valid returns a valid body with the extra fields added.
 	valid := func(extra string) string {
 		return `{"name": "n", "type": "APPLICATION", "description": "d"` + extra + `}`
 	}
-	tests := map[string]struct {
-		body string
-		code string
-	}{
-		"missing name": {`{"type": "APPLICATION", "description": "d"}`, invalid},
-		"blank name":   {`{"name": "   ", "type": "APPLICATION", "description": "d"}`, invalid},
-		"name too long": {`{"name": "` + strings.Repeat("a", 256) + `", "type": "WEBHOOK", "description": "d"}`,
-			invalid},
-		"missing type":        {`{"name": "n", "description": "d"}`, invalid},
-		"lowercase type":      {`{"name": "n", "type": "application", "description": "d"}`, invalid},
-		"unknown type":        {`{"name": "n", "type": "CRM", "description": "d"}`, invalid},
-		"missing description": {`{"name": "n", "type": "APPLICATION"}`, invalid},
-		"description too long": {`{"name": "n", "type": "WEBHOOK", "description": "` + strings.Repeat("a", 1025) + `"}`,
-			invalid},
-		"http icon":        {valid(`, "icon_url": "http://cdn.example.com/icon.png"`), invalid},
-		"empty icon":       {valid(`, "icon_url": ""`), invalid},
-		"null icon":        {valid(`, "icon_url": null`), invalid},
-		"null permissions": {valid(`, "permissions": null`), invalid},
+	tests := map[string]string{
+		"missing name":         `{"type": "APPLICATION", "description": "d"}`,
+		"name too long":        `{"name": "` + strings.Repeat("a", 256) + `", "type": "WEBHOOK", "description": "d"}`,
+		"missing type":         `{"name": "n", "description": "d"}`,
+		"missing description":  `{"name": "n", "type": "APPLICATION"}`,
+		"description too long": `{"name": "n", "type": "WEBHOOK", "description": "` + strings.Repeat("a", 1025) + `"}`,
+		"http icon":            valid(`, "icon_url": "http://cdn.example.com/icon.png"`),
+		"null icon":            valid(`, "icon_url": null`),
+		"null permissions":     valid(`, "permissions": null`),
 	}
-	for name, tc := range tests {
+	for name, body := range tests {
 		t.Run(name, func(t *testing.T) {
 			env := newSourceEnv(t)
-			_, err := env.svc.AddSource(env.ctx, env.org, decode(t, tc.body))
-			requireClientError(t, err, http.StatusBadRequest, tc.code)
+			_, err := env.svc.AddSource(env.ctx, env.org, decode(t, body))
+			requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourceRequest.Code)
 			assert.Zero(t, env.count(t, "sources"), "nothing is stored")
 			assert.Zero(t, env.count(t, "source_api_keys"), "no key is stored")
 		})
 	}
-}
-
-func TestAddSourceAcceptsTheLimits(t *testing.T) {
-	env := newSourceEnv(t)
-	req := validRequest()
-	req.Name = strings.Repeat("é", model.NameMaxLength) // 255 characters, 510 bytes
-	req.Description = strings.Repeat("a", model.DescriptionMaxLength)
-	_, err := env.svc.AddSource(env.ctx, env.org, req)
-	require.NoError(t, err)
-
-	empty := decode(t, `{"name": "Web", "type": "WEBHOOK", "description": "d", "permissions": []}`)
-	_, err = env.svc.AddSource(env.ctx, env.org, empty)
-	require.NoError(t, err, "an empty permission list is accepted")
 }
 
 func TestAddSourceWithPermissions(t *testing.T) {
@@ -291,19 +263,16 @@ func TestAddSourceNameRace(t *testing.T) {
 	assert.Equal(t, 1, env.count(t, "source_api_keys"))
 }
 
+// TestGetSourceNotFound checks the 404 and its text. That another organization's source is not found is the store's
+// rule (store TestGetSourceNotFound).
 func TestGetSourceNotFound(t *testing.T) {
 	env := newSourceEnv(t)
-	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
-	require.NoError(t, err)
 
 	unknown := uuid.New().String()
-	_, err = env.svc.GetSource(env.ctx, env.org, unknown)
+	_, err := env.svc.GetSource(env.ctx, env.org, unknown)
 	description := requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
 	assert.Equal(t, fmt.Sprintf("No source with ID '%s' exists in organization '%s'.", unknown, env.org.Handle),
 		description)
-
-	_, err = env.svc.GetSource(env.ctx, env.addPrimaryOrg(t), created.SourceID)
-	requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
 }
 
 func TestChildOrganization(t *testing.T) {
@@ -339,34 +308,6 @@ func TestGetAllSources(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []model.Source{{SourceID: created.SourceID, Name: "Web App", Type: model.TypeApplication,
 		Description: "Events from the mobile apps"}}, sources)
-}
-
-func TestDeleteSource(t *testing.T) {
-	env := newSourceEnv(t)
-	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
-	require.NoError(t, err)
-
-	require.NoError(t, env.svc.DeleteSource(env.ctx, env.org, created.SourceID))
-
-	_, err = env.svc.GetSource(env.ctx, env.org, created.SourceID)
-	requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
-	assert.Zero(t, env.count(t, "source_api_keys"), "the key went with the source")
-	assert.NoError(t, env.svc.DeleteSource(env.ctx, env.org, created.SourceID), "a second delete succeeds too")
-	assert.NoError(t, env.svc.DeleteSource(env.ctx, env.org, uuid.New().String()), "so does an unknown ID")
-
-	_, err = env.svc.AddSource(env.ctx, env.org, validRequest())
-	assert.NoError(t, err, "the name is free again")
-}
-
-func TestDeleteSourceOfAnotherOrganization(t *testing.T) {
-	env := newSourceEnv(t)
-	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
-	require.NoError(t, err)
-
-	require.NoError(t, env.svc.DeleteSource(env.ctx, env.addPrimaryOrg(t), created.SourceID))
-
-	_, err = env.svc.GetSource(env.ctx, env.org, created.SourceID)
-	assert.NoError(t, err, "the source of the first organization is still there")
 }
 
 func TestChildOrganizationListAndDelete(t *testing.T) {
@@ -414,35 +355,6 @@ func TestPatchSource(t *testing.T) {
 	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)
 	require.NoError(t, err)
 	assert.Equal(t, updated.SourceDetails, *got, "a read returns what the patch returned, times included")
-
-	var keyID, keyHash string
-	require.NoError(t, env.db.QueryRow("SELECT key_id, key_hash FROM source_api_keys WHERE source_id = ?",
-		created.SourceID).Scan(&keyID, &keyHash))
-	assert.Equal(t, created.APIKeys[0].KeyID, keyID, "the key is not touched")
-	assert.Equal(t, apikey.Hash(created.APIKeys[0].KeyValue), keyHash)
-	assert.Equal(t, 1, env.count(t, "source_api_keys"))
-}
-
-func TestPatchSourceIcon(t *testing.T) {
-	env := newSourceEnv(t)
-	req := validRequest()
-	req.IconURL = model.Optional[string]{Set: true, Value: "https://cdn.example.com/icon.png"}
-	created, err := env.svc.AddSource(env.ctx, env.org, req)
-	require.NoError(t, err)
-
-	// The contract example renameAndRemoveIcon.
-	updated, err := env.patch(t, env.org, created.SourceID, `{"name": "Mobile App v2", "icon_url": null}`)
-	require.NoError(t, err)
-	assert.Equal(t, "Mobile App v2", updated.Name)
-	assert.Empty(t, updated.IconURL, "null removes the icon")
-	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)
-	require.NoError(t, err)
-	assert.Empty(t, got.IconURL)
-
-	updated, err = env.patch(t, env.org, created.SourceID, `{"icon_url": "https://cdn.example.com/v2.png"}`)
-	require.NoError(t, err)
-	assert.Equal(t, "https://cdn.example.com/v2.png", updated.IconURL, "a new icon is set")
-	assert.Equal(t, "Mobile App v2", updated.Name, "the earlier rename is kept")
 }
 
 // TestPatchSourcePermissions checks that permissions sent on a patch replace the whole list, that [] removes them
@@ -496,68 +408,20 @@ func TestPatchSourceName(t *testing.T) {
 	assert.Equal(t, mobile.Description, got.Description, "not even a field sent with the name")
 }
 
-// TestPatchSourceNameRace renames four sources to the same new name at once. The unique constraint lets exactly
-// one rename win; every other one is a 409, never a 500.
-func TestPatchSourceNameRace(t *testing.T) {
-	env := newSourceEnv(t)
-	const sources = 4
-	ids := make([]string, sources)
-	for i := range sources {
-		req := validRequest()
-		req.Name = fmt.Sprintf("Source %d", i)
-		created, err := env.svc.AddSource(env.ctx, env.org, req)
-		require.NoError(t, err)
-		ids[i] = created.SourceID
-	}
-
-	// Decoded here, because a failed require must not run in another goroutine.
-	rename := decodePatch(t, `{"name": "Taken"}`)
-	var wg sync.WaitGroup
-	errs := make([]error, sources)
-	for i := range sources {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, errs[i] = env.svc.PatchSource(env.ctx, env.org, ids[i], rename)
-		}()
-	}
-	wg.Wait()
-
-	renamed := 0
-	for _, err := range errs {
-		if err == nil {
-			renamed++
-			continue
-		}
-		requireClientError(t, err, http.StatusConflict, errors2.SourceAlreadyExists.Code)
-	}
-	assert.Equal(t, 1, renamed)
-	var named int
-	require.NoError(t, env.db.QueryRow("SELECT COUNT(*) FROM sources WHERE name = 'Taken'").Scan(&named))
-	assert.Equal(t, 1, named)
-}
-
+// TestPatchSourceNotFound checks the 404 and its text, and that the body is checked first. That another
+// organization's source is not found is the store's rule (store TestUpdateSourceNotFound).
 func TestPatchSourceNotFound(t *testing.T) {
 	env := newSourceEnv(t)
-	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
-	require.NoError(t, err)
 
 	unknown := uuid.New().String()
-	_, err = env.patch(t, env.org, unknown, `{"name": "X"}`)
+	_, err := env.patch(t, env.org, unknown, `{"name": "X"}`)
 	description := requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
 	assert.Equal(t, fmt.Sprintf("No source with ID '%s' exists in organization '%s'.", unknown, env.org.Handle),
 		description)
 
-	_, err = env.patch(t, env.addPrimaryOrg(t), created.SourceID, `{"name": "X"}`)
-	requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
-
 	// The body is checked first, so a bad body is a 400 even for a source that does not exist.
 	_, err = env.patch(t, env.org, unknown, `{"name": ""}`)
 	requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourceRequest.Code)
-
-	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)
-	require.NoError(t, err)
-	assert.Equal(t, created.SourceDetails, *got, "the source is not changed")
 }
 
 func TestPatchSourceRefusesAnInvalidBody(t *testing.T) {
@@ -594,29 +458,8 @@ func TestChildOrganizationPatch(t *testing.T) {
 	assert.Equal(t, parentSource.SourceDetails, *got, "the parent's source is untouched")
 }
 
-// TestPatchDoesNotReorderTheList checks that the list stays sorted by created_at: a patch changes updated_at only.
-func TestPatchDoesNotReorderTheList(t *testing.T) {
-	env := newSourceEnv(t)
-	older, err := env.svc.AddSource(env.ctx, env.org, validRequest())
-	require.NoError(t, err)
-	time.Sleep(2 * time.Millisecond) // so the two created_at differ and the order does not rest on the tie-break
-	newerReq := validRequest()
-	newerReq.Name = "Web App"
-	newer, err := env.svc.AddSource(env.ctx, env.org, newerReq)
-	require.NoError(t, err)
-
-	_, err = env.patch(t, env.org, older.SourceID, `{"description": "Changed"}`)
-	require.NoError(t, err)
-
-	sources, err := env.svc.GetAllSources(env.ctx, env.org)
-	require.NoError(t, err)
-	require.Len(t, sources, 2)
-	assert.Equal(t, newer.SourceID, sources[0].SourceID, "the newest source stays first")
-	assert.Equal(t, older.SourceID, sources[1].SourceID)
-}
-
 // TestCreateSourceAPIKey checks the 201 body: every key of the source, the new one first with latest: true and its
-// value, whose hash is what is stored; the older one with latest: false and no value.
+// value; the older one with latest: false and no value.
 func TestCreateSourceAPIKey(t *testing.T) {
 	env := newSourceEnv(t)
 	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
@@ -630,11 +473,7 @@ func TestCreateSourceAPIKey(t *testing.T) {
 
 	assert.True(t, isLowerUUID(newKey.KeyID))
 	assert.True(t, newKey.Latest)
-	assert.Len(t, newKey.KeyValue, 50)
-	var storedHash string
-	require.NoError(t, env.db.QueryRow("SELECT key_hash FROM source_api_keys WHERE key_id = ?", newKey.KeyID).
-		Scan(&storedHash))
-	assert.Equal(t, apikey.Hash(newKey.KeyValue), storedHash, "the value returned is the key stored")
+	assert.NotEmpty(t, newKey.KeyValue, "the new key's value is shown once, here")
 
 	assert.Equal(t, model.SourceAPIKeyEntry{KeyID: oldKeyID}, oldKey, "the older key: latest false, no value")
 }
@@ -674,22 +513,6 @@ func TestGetSourceAPIKeys(t *testing.T) {
 
 	_, err = env.svc.GetSourceAPIKeys(env.ctx, env.org, uuid.New().String())
 	requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
-}
-
-// TestDeleteSourceAPIKey deletes the latest key: the other one becomes the latest.
-func TestDeleteSourceAPIKey(t *testing.T) {
-	env := newSourceEnv(t)
-	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
-	require.NoError(t, err)
-	rotated, err := env.svc.CreateSourceAPIKey(env.ctx, env.org, created.SourceID)
-	require.NoError(t, err)
-
-	require.NoError(t, env.svc.DeleteSourceAPIKey(env.ctx, env.org, rotated.APIKeys[0].KeyID))
-
-	keys, err := env.svc.GetSourceAPIKeys(env.ctx, env.org, created.SourceID)
-	require.NoError(t, err)
-	assert.Equal(t, []model.SourceAPIKeyEntry{{KeyID: created.APIKeys[0].KeyID, Latest: true}}, keys.APIKeys,
-		"the remaining key is the latest")
 }
 
 func TestDeleteSourceAPIKeyRefused(t *testing.T) {

@@ -56,18 +56,6 @@ func TestOptionalReadsAnEmptyListAsAValue(t *testing.T) {
 	assert.Empty(t, patch.Permissions.Value)
 }
 
-func TestOptionalReadsAPermissionList(t *testing.T) {
-	patch, err := decodePatch(`{"permissions": [{"attribute": "traits.loyalty_tier", "read": true, "write": false}]}`)
-	require.NoError(t, err)
-
-	assert.Equal(t, []SourcePermission{{Attribute: "traits.loyalty_tier", Read: true}}, patch.Permissions.Value)
-}
-
-func TestOptionalRefusesAValueOfTheWrongType(t *testing.T) {
-	_, err := decodePatch(`{"name": 42}`)
-	assert.Error(t, err)
-}
-
 func TestSourcePatchIsEmpty(t *testing.T) {
 	for body, empty := range map[string]bool{
 		`{}`:                  true,

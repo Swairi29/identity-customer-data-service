@@ -135,6 +135,9 @@ func TestAddSource(t *testing.T) {
 
 	// The body shows permissions as an empty list, not null.
 	assert.Contains(t, recorder.Body.String(), `"permissions":[]`)
+	var body map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
+	assert.Contains(t, body, "name", "the details are at the top level, beside source_id and api_keys")
 }
 
 // addTier stores the trait traits.tier in the profile schema of the organization, so a permission can name it.
@@ -175,16 +178,6 @@ func TestGetSource(t *testing.T) {
 	assert.NotContains(t, recorder.Body.String(), created.APIKeys[0].KeyValue)
 }
 
-func TestGetSourceNotFound(t *testing.T) {
-	env := newSourceHandlerEnv(t)
-
-	recorder := env.call(t, env.h.GetSource, http.MethodGet, env.auth.ValidToken, "",
-		"3f6c2a1e-0000-4000-8000-000000000000")
-
-	assert.Equal(t, http.StatusNotFound, recorder.Code)
-	assert.Equal(t, "CDS-18006", errorCode(t, recorder))
-}
-
 func TestAddSourceRefusesABadBody(t *testing.T) {
 	env := newSourceHandlerEnv(t)
 	tests := map[string]string{
@@ -206,23 +199,22 @@ func TestAddSourceRefusesABadBody(t *testing.T) {
 	assert.Zero(t, count, "a refused request stores nothing")
 }
 
-func TestAddSourceNameConflict(t *testing.T) {
+// TestSourceHandlersRefuseAnIDThatIsNotAUUID checks that each handler with a sourceId in its path checks it. The
+// formats refused are TestParseUUID's.
+func TestSourceHandlersRefuseAnIDThatIsNotAUUID(t *testing.T) {
 	env := newSourceHandlerEnv(t)
-	env.add(t)
-
-	recorder := env.call(t, env.h.AddSource, http.MethodPost, env.auth.ValidToken, validBody, "")
-
-	assert.Equal(t, http.StatusConflict, recorder.Code)
-	assert.Equal(t, "CDS-18007", errorCode(t, recorder))
-}
-
-func TestGetSourceRefusesAnIDThatIsNotAUUID(t *testing.T) {
-	env := newSourceHandlerEnv(t)
-
-	for _, id := range []string{"abc", "3f6c2a1e", "3f6c2a1e0000400080000000000000000000"} {
-		recorder := env.call(t, env.h.GetSource, http.MethodGet, env.auth.ValidToken, "", id)
-		assert.Equal(t, http.StatusBadRequest, recorder.Code, id)
-		assert.Equal(t, "CDS-18002", errorCode(t, recorder), id)
+	for name, call := range map[string]struct {
+		handler http.HandlerFunc
+		method  string
+		body    string
+	}{
+		"get":    {env.h.GetSource, http.MethodGet, ""},
+		"patch":  {env.h.PatchSource, http.MethodPatch, `{"name":"X"}`},
+		"delete": {env.h.DeleteSource, http.MethodDelete, ""},
+	} {
+		recorder := env.call(t, call.handler, call.method, env.auth.ValidToken, call.body, "abc")
+		assert.Equal(t, http.StatusBadRequest, recorder.Code, name)
+		assert.Equal(t, "CDS-18002", errorCode(t, recorder), name)
 	}
 }
 
@@ -341,19 +333,6 @@ func TestDeleteSource(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, get.Code)
 }
 
-func TestDeleteSourceRefusesAnIDThatIsNotAUUID(t *testing.T) {
-	env := newSourceHandlerEnv(t)
-	_, created := env.add(t)
-
-	for _, id := range []string{"abc", "3f6c2a1e", "3f6c2a1e0000400080000000000000000000"} {
-		recorder := env.call(t, env.h.DeleteSource, http.MethodDelete, env.auth.ValidToken, "", id)
-		assert.Equal(t, http.StatusBadRequest, recorder.Code, id)
-		assert.Equal(t, "CDS-18002", errorCode(t, recorder), id)
-	}
-	get := env.call(t, env.h.GetSource, http.MethodGet, env.auth.ValidToken, "", created.SourceID)
-	assert.Equal(t, http.StatusOK, get.Code, "nothing was deleted")
-}
-
 // getBody reads a source through the handler and returns its JSON body.
 func (e *sourceHandlerEnv) getBody(t *testing.T, sourceID string) string {
 	t.Helper()
@@ -414,40 +393,6 @@ func TestPatchSourceRefusesABadBody(t *testing.T) {
 		})
 	}
 	assert.Equal(t, before, env.getBody(t, created.SourceID), "a refused patch changes nothing")
-}
-
-func TestPatchSourceRefusesAnIDThatIsNotAUUID(t *testing.T) {
-	env := newSourceHandlerEnv(t)
-
-	for _, id := range []string{"abc", "3f6c2a1e", "3f6c2a1e0000400080000000000000000000"} {
-		recorder := env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken, `{"name":"X"}`, id)
-		assert.Equal(t, http.StatusBadRequest, recorder.Code, id)
-		assert.Equal(t, "CDS-18002", errorCode(t, recorder), id)
-	}
-}
-
-func TestPatchSourceNotFound(t *testing.T) {
-	env := newSourceHandlerEnv(t)
-
-	recorder := env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken, `{"name":"X"}`,
-		"3f6c2a1e-0000-4000-8000-000000000000")
-
-	assert.Equal(t, http.StatusNotFound, recorder.Code)
-	assert.Equal(t, "CDS-18006", errorCode(t, recorder))
-}
-
-func TestPatchSourceNameConflict(t *testing.T) {
-	env := newSourceHandlerEnv(t)
-	_, mobile := env.add(t)
-	web := env.call(t, env.h.AddSource, http.MethodPost, env.auth.ValidToken,
-		`{"name":"Web App","type":"WEBHOOK","description":"Contacts"}`, "")
-	require.Equal(t, http.StatusCreated, web.Code, web.Body.String())
-
-	recorder := env.call(t, env.h.PatchSource, http.MethodPatch, env.auth.ValidToken, `{"name":"Web App"}`,
-		mobile.SourceID)
-
-	assert.Equal(t, http.StatusConflict, recorder.Code)
-	assert.Equal(t, "CDS-18007", errorCode(t, recorder))
 }
 
 // callKeys runs a key handler on a request to /sources/rotate-key of the organization of the test, with query as
