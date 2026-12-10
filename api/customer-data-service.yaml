@@ -1768,11 +1768,12 @@ paths:
       tags: [Sources]
       summary: Delete source
       description: |
-        Deletes the source, its API keys and its attribute permissions, so its keys stop working
-        at once. The profiles it wrote are not changed.
+        Deletes the source's API keys and attribute permissions, so its keys stop working at once,
+        and keeps the source as deleted: it is no longer returned, and its name can be used again.
+        The profiles it wrote are not changed.
 
         The call is idempotent: deleting a source that does not exist also returns a 204. A
-        `sourceId` that is not a UUID gives a 400.
+        `sourceId` that is not a UUID gives a 400. A child organization cannot delete a source.
 
         <br><b>Scope required:</b> `source:delete`
       operationId: deleteSource
@@ -3288,7 +3289,9 @@ components:
       type: string
       minLength: 1
       maxLength: 255
-      description: Display name, 1 to 255 characters after trimming, unique in the organization.
+      description: >-
+        Display name, 1 to 255 characters after trimming, unique among the organization's sources
+        that are not deleted.
       example: Mobile App
 
     SourceDescription:
@@ -3501,6 +3504,13 @@ components:
         What a source may do with one attribute. `write` needs `read`, except for a `writeOnly`
         attribute, which takes no `read`. Identity attributes and `readOnly` attributes cannot
         get `write`.
+
+        A permission follows its schema attribute: after a rename it is returned with the new
+        path, and after a mutability change it grants only what the attribute allows now (for
+        example, no `write` once the attribute is `readOnly`). A permission left granting
+        nothing, or whose attribute is renamed to a path this pattern does not allow, is not
+        returned. These changes come from the schema, so they do not change the source's
+        `updated_at`.
       required:
         - attribute
         - read

@@ -29,6 +29,7 @@ import (
 
 	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
 	"github.com/wso2/identity-customer-data-service/internal/source/model"
+	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	dbmodel "github.com/wso2/identity-customer-data-service/internal/system/database/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
@@ -50,8 +51,9 @@ type KeyRecord struct {
 	CreatedAt time.Time
 }
 
-// PermissionRecord is a permission as CDS stores it: the attribute path of the contract and the ID of the schema
-// attribute it names, whose delete removes the permission.
+// PermissionRecord is a permission to store: the ID of the schema attribute it is on, whose delete removes the
+// permission, and its grants. Attribute is the path the request sent, for the response; it is not stored, so a
+// rename of the schema attribute never leaves a stale path.
 type PermissionRecord struct {
 	Attribute   string
 	AttributeID string
@@ -227,17 +229,34 @@ func GetAllSources(ctx context.Context, orgID string) ([]model.Source, error) {
 	return sources, nil
 }
 
-// DeleteSource deletes a source of the organization. Its API keys and permissions are deleted by the same
-// statement (ON DELETE CASCADE), so no transaction is needed. Deleting a source that does not exist, or that
-// belongs to another organization, deletes nothing and is not an error.
-func DeleteSource(ctx context.Context, sourceID, orgID string) error {
-	_, err := query(ctx, errors2.DeleteSource, "Failed to delete the source.", scripts.DeleteSource, sourceID, orgID)
-	return err
+// DeleteSource soft deletes a source of the organization in one transaction: it locks the source, deletes its
+// permissions and API keys, so its keys stop working at once, and marks its row as deleted at deletedAt. The row is
+// kept, and its name can be used again. The source is locked before its keys, as a key change does, so the two
+// never deadlock. Deleting a source that does not exist, is already deleted, or belongs to another organization
+// changes nothing and is not an error.
+func DeleteSource(ctx context.Context, sourceID, orgID string, deletedAt time.Time) error {
+	return inTx(ctx, errors2.DeleteSource, "delete a source", func(tx *dbmodel.Tx) error {
+		locked, err := query(dbmodel.ContextWithTx(ctx, tx), errors2.DeleteSource, "Failed to lock the source.",
+			scripts.LockSource, sourceID, orgID)
+		if err != nil || len(locked) == 0 {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, scripts.DeleteSourcePermissions, sourceID); err != nil {
+			return serverError(errors2.DeleteSource, "Failed to delete the permissions of the source.", err)
+		}
+		if _, err := tx.ExecContext(ctx, scripts.DeleteSourceAPIKeys, sourceID, orgID); err != nil {
+			return serverError(errors2.DeleteSource, "Failed to delete the API keys of the source.", err)
+		}
+		if _, err := tx.ExecContext(ctx, scripts.SoftDeleteSource, deletedAt, sourceID, orgID); err != nil {
+			return serverError(errors2.DeleteSource, "Failed to delete the source.", err)
+		}
+		return nil
+	})
 }
 
-// GetSourcePermissions returns the permissions of a source of the organization, sorted by attribute. It returns an
-// empty list, never nil, when the source has none or belongs to another organization, so a response shows
-// "permissions": [].
+// GetSourcePermissions returns the permissions of a source of the organization, sorted by attribute, as the
+// schema attributes are now (see permissionsOf). It returns an empty list, never nil, when the source has none or
+// belongs to another organization, so a response shows "permissions": [].
 func GetSourcePermissions(ctx context.Context, sourceID, orgID string) ([]model.SourcePermission, error) {
 	results, err := query(ctx, errors2.GetSource, "Failed to fetch the permissions of the source.",
 		scripts.GetSourcePermissions, sourceID, orgID)
@@ -247,20 +266,53 @@ func GetSourcePermissions(ctx context.Context, sourceID, orgID string) ([]model.
 	return permissionsOf(results), nil
 }
 
-// permissionsOf reads the rows of GetSourcePermissions. It sorts them again in Go: the query's ORDER BY follows
-// the collation of the database, which on Postgres can skip "_" and "." when it compares, so only a sort here
-// gives the same order on every database.
+// permissionsOf reads the rows of GetSourcePermissions. Each permission takes its path from the schema attribute
+// as it is now, so a renamed attribute shows its new name, and grants only what the attribute allows now (see
+// currentGrants), so a change of its mutability takes effect at once. A permission whose attribute was renamed out
+// of what a permission can be on (a name of another scope, a sub-attribute, or a path over 255 characters) grants
+// nothing and is left out, as the contract allows only such paths. It sorts in Go, not in SQL: the path is built
+// here, and a database collation can skip "_" and "." when it compares.
 func permissionsOf(results []map[string]interface{}) []model.SourcePermission {
 	permissions := make([]model.SourcePermission, 0, len(results))
 	for _, row := range results {
-		permissions = append(permissions, model.SourcePermission{
-			Attribute: rows.String(row, "attribute"),
-			Read:      rows.Bool(row, "can_read"),
-			Write:     rows.Bool(row, "can_write"),
-		})
+		scope, name := rows.String(row, "scope"), rows.String(row, "attribute_name")
+		path := pathOf(scope, name, rows.String(row, "application_identifier"))
+		if !strings.HasPrefix(name, scope+".") || !model.ValidAttributePath(path) {
+			continue
+		}
+		read, write := currentGrants(rows.Bool(row, "can_read"), rows.Bool(row, "can_write"), scope,
+			rows.String(row, "mutability"))
+		if !read && !write {
+			continue
+		}
+		permissions = append(permissions, model.SourcePermission{Attribute: path, Read: read, Write: write})
 	}
 	model.SortPermissions(permissions)
 	return permissions
+}
+
+// pathOf builds the contract path of a schema attribute. The schema stores application_data.mobile_app.theme as
+// the name application_data.theme with the application mobile_app.
+func pathOf(scope, name, app string) string {
+	if scope == constants.ApplicationData {
+		return constants.ApplicationData + "." + app + "." + strings.TrimPrefix(name, constants.ApplicationData+".")
+	}
+	return name
+}
+
+// currentGrants applies the write rules of a permission to its stored grants, with the schema attribute as it is
+// now. A permission is checked against the rules when it is stored, but the attribute can change after: one made
+// readOnly loses write, one made writeOnly loses read, and write without read is kept only on a writeOnly
+// attribute. The stored row is not changed, so a permission never grants more than its attribute allows now.
+func currentGrants(read, write bool, scope, mutability string) (bool, bool) {
+	if mutability == constants.MutabilityWriteOnly {
+		read = false
+	}
+	if scope == constants.IdentityAttributes || mutability == constants.MutabilityReadOnly ||
+		(!read && mutability != constants.MutabilityWriteOnly) {
+		write = false
+	}
+	return read, write
 }
 
 // ReplaceSourcePermissions replaces every permission of a source of the organization with grants, in one
@@ -276,7 +328,8 @@ func ReplaceSourcePermissions(ctx context.Context, sourceID, orgID string, grant
 	})
 }
 
-// PatchSourcePermissions stores grants, removes the permissions on the attributes in removes and leaves the
+// PatchSourcePermissions stores grants, removes the permissions on the schema attributes whose IDs are in removes
+// and leaves the
 // others, in one transaction, and sets the source's updated_at. A grant replaces a stored permission on the same
 // attribute. Removing an attribute the source has no permission on is not an error. It returns the stored
 // permissions, sorted; nil when the organization has no source with this ID, and then nothing is changed.
@@ -285,11 +338,11 @@ func PatchSourcePermissions(ctx context.Context, sourceID, orgID string, grants 
 	return changePermissions(ctx, sourceID, orgID, updatedAt, func(tx *dbmodel.Tx) error {
 		// A grant replaces a stored permission by a delete and an insert, which works the same on every
 		// database. The lock on the source keeps another change from coming in between.
-		attributes := slices.Clone(removes)
+		attributeIDs := slices.Clone(removes)
 		for _, grant := range grants {
-			attributes = append(attributes, grant.Attribute)
+			attributeIDs = append(attributeIDs, grant.AttributeID)
 		}
-		if err := deletePermissionsOn(ctx, tx, sourceID, attributes); err != nil {
+		if err := deletePermissionsOn(ctx, tx, sourceID, attributeIDs); err != nil {
 			return err
 		}
 		return insertPermissions(ctx, tx, sourceID, orgID, grants)
@@ -339,13 +392,13 @@ const permissionBatchSize = 500
 // insertPermissions stores the grants of a source inside a transaction, a batch per statement. A schema attribute
 // deleted after it was checked fails its foreign key here, and the whole transaction is rolled back.
 func insertPermissions(ctx context.Context, tx *dbmodel.Tx, sourceID, orgID string, grants []PermissionRecord) error {
-	batchSize := min(permissionBatchSize, database.MaxRowsPerStatement(tx.DBType(), 6))
+	batchSize := min(permissionBatchSize, database.MaxRowsPerStatement(tx.DBType(), 5))
 	for batch := range slices.Chunk(grants, batchSize) {
 		values := make([]string, len(batch))
-		args := make([]interface{}, 0, 6*len(batch))
+		args := make([]interface{}, 0, 5*len(batch))
 		for i, grant := range batch {
-			values[i] = fmt.Sprintf("($%d, $%d, $%d, $%d, $%d, $%d)", 6*i+1, 6*i+2, 6*i+3, 6*i+4, 6*i+5, 6*i+6)
-			args = append(args, sourceID, grant.Attribute, grant.AttributeID, orgID, grant.Read, grant.Write)
+			values[i] = fmt.Sprintf("($%d, $%d, $%d, $%d, $%d)", 5*i+1, 5*i+2, 5*i+3, 5*i+4, 5*i+5)
+			args = append(args, sourceID, grant.AttributeID, orgID, grant.Read, grant.Write)
 		}
 		query := scripts.InsertSourcePermissions.Format(strings.Join(values, ", "))
 		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
@@ -355,16 +408,16 @@ func insertPermissions(ctx context.Context, tx *dbmodel.Tx, sourceID, orgID stri
 	return nil
 }
 
-// deletePermissionsOn deletes the permissions of a source on the attributes inside a transaction, a batch per
-// statement. An attribute the source has no permission on is skipped.
-func deletePermissionsOn(ctx context.Context, tx *dbmodel.Tx, sourceID string, attributes []string) error {
-	for batch := range slices.Chunk(attributes, permissionBatchSize) {
+// deletePermissionsOn deletes the permissions of a source on the schema attributes inside a transaction, a batch
+// per statement. An attribute the source has no permission on is skipped.
+func deletePermissionsOn(ctx context.Context, tx *dbmodel.Tx, sourceID string, attributeIDs []string) error {
+	for batch := range slices.Chunk(attributeIDs, permissionBatchSize) {
 		placeholders := make([]string, len(batch))
 		args := make([]interface{}, 0, 1+len(batch))
 		args = append(args, sourceID)
-		for i, attribute := range batch {
+		for i, attributeID := range batch {
 			placeholders[i] = fmt.Sprintf("$%d", i+2)
-			args = append(args, attribute)
+			args = append(args, attributeID)
 		}
 		query := scripts.DeleteSourcePermissionsOn.Format(strings.Join(placeholders, ", "))
 		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
@@ -396,8 +449,8 @@ func keyIDsOf(results []map[string]interface{}) []string {
 
 // The API key statements below are single steps. The service runs them in one InTransaction and applies the
 // key rules between them: it locks the source first, then reads its keys with a lock, so two changes of the keys
-// of one source wait for each other, and a key change and a source delete (the source row, then the keys by
-// cascade) take their locks in the same order and never deadlock.
+// of one source wait for each other, and a key change and a source delete (the source row, then its keys)
+// take their locks in the same order and never deadlock.
 
 // LockSource locks the row of a source of the organization until the transaction in ctx ends. It returns false,
 // and locks nothing, when the organization has no source with this ID.

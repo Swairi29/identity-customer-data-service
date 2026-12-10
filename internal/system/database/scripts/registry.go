@@ -126,7 +126,6 @@ func AllQueries() map[string]model.DBQuery {
 		"GetSource":               GetSource,
 		"GetSourcePermissions":    GetSourcePermissions,
 		"GetAllSources":           GetAllSources,
-		"DeleteSource":            DeleteSource,
 		"LockSource":              LockSource,
 		"UpdateSource":            UpdateSource,
 		"GetSourceAPIKeys":        GetSourceAPIKeys,
@@ -135,6 +134,8 @@ func AllQueries() map[string]model.DBQuery {
 		"TouchSource":             TouchSource,
 		"GetSourceOfAPIKey":       GetSourceOfAPIKey,
 		"LockSourceAPIKeys":       LockSourceAPIKeys,
+		"SoftDeleteSource":        SoftDeleteSource,
+		"DeleteSourceAPIKeys":     DeleteSourceAPIKeys,
 
 		// Templates the stores complete at runtime.
 		"InsertSourcePermissions":                   InsertSourcePermissions,

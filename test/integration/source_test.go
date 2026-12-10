@@ -124,7 +124,7 @@ func Test_Source(t *testing.T) {
 		assert.Equal(t, []model.SourcePermission{{Attribute: "traits.age", Read: true}}, updated.Permissions)
 	})
 
-	t.Run("DeleteCascades", func(t *testing.T) {
+	t.Run("SoftDelete", func(t *testing.T) {
 		org := sourceTestOrg(t)
 		addSourceAttribute(t, org, constants.Traits, "traits.tier", "")
 		source, err := svc.AddSource(ctx, org, sourceRequest(t, "Mobile App", "d",
@@ -132,8 +132,15 @@ func Test_Source(t *testing.T) {
 		require.NoError(t, err)
 
 		require.NoError(t, svc.DeleteSource(ctx, org, source.SourceID))
-		assert.Zero(t, sourceRows(t, "source_api_keys", source.SourceID), "its key goes with it")
-		assert.Zero(t, sourceRows(t, "source_attribute_permissions", source.SourceID), "its permission goes with it")
+		assert.Equal(t, 1, sourceRows(t, "sources", source.SourceID), "its row is kept, marked as deleted")
+		assert.Zero(t, sourceRows(t, "source_api_keys", source.SourceID), "its key goes")
+		assert.Zero(t, sourceRows(t, "source_attribute_permissions", source.SourceID), "its permission goes")
+
+		// The unique index on the name covers only the sources that are not deleted, on every database.
+		_, err = svc.AddSource(ctx, org, sourceRequest(t, "Mobile App", "d", ""))
+		require.NoError(t, err, "the name of a deleted source can be used again")
+		_, err = svc.AddSource(ctx, org, sourceRequest(t, "Mobile App", "d", ""))
+		requireSourceError(t, err, errors2.SourceAlreadyExists.Code)
 	})
 
 	t.Run("SchemaAttributeDeleteCascades", func(t *testing.T) {
@@ -153,6 +160,27 @@ func Test_Source(t *testing.T) {
 		require.NoError(t, schema.DeleteProfileSchemaAttributeByID(ctx, org.ID, mobileTheme))
 		assert.Zero(t, sourceRows(t, "source_attribute_permissions", source.SourceID),
 			"deleting the attribute removes its permission")
+	})
+
+	// A permission takes its path and its limits from the schema attribute as it is now (#2): after a rename and
+	// a change to readOnly, it shows the new path and no longer grants write.
+	t.Run("SchemaAttributeChange", func(t *testing.T) {
+		org := sourceTestOrg(t)
+		theme := addSourceAttribute(t, org, constants.ApplicationData, "application_data.theme", "mobile_app")
+		source, err := svc.AddSource(ctx, org, sourceRequest(t, "Mobile App", "d",
+			`[{"attribute": "application_data.mobile_app.theme", "read": true, "write": true}]`))
+		require.NoError(t, err)
+
+		name, app, valueType, merge, mutability := "application_data.color", "web_app", constants.StringDataType,
+			"overwrite", constants.MutabilityReadOnly
+		require.NoError(t, schemaService.GetProfileSchemaService().UpdateProfileSchemaAttributeByID(ctx, org.ID, theme,
+			profileSchemaModel.ProfileSchemaAttributeUpdate{AttributeName: &name, ApplicationIdentifier: &app,
+				ValueType: &valueType, MergeStrategy: &merge, Mutability: &mutability}, constants.ApplicationData))
+
+		got, err := svc.GetSourcePermissions(ctx, org, source.SourceID)
+		require.NoError(t, err)
+		assert.Equal(t, []model.SourcePermission{{Attribute: "application_data.web_app.color", Read: true}},
+			got.Permissions)
 	})
 
 	t.Run("APIKeys", func(t *testing.T) {

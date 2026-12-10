@@ -22,9 +22,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	schemaModel "github.com/wso2/identity-customer-data-service/internal/profile_schema/model"
 	schemaService "github.com/wso2/identity-customer-data-service/internal/profile_schema/service"
@@ -34,13 +32,9 @@ import (
 	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
 )
 
-// attributePath is the contract's pattern of a permission's attribute. It also makes the attribute top-level: a
-// sub-attribute such as traits.address.city has one more dot, which [^.]+ does not match.
-var attributePath = regexp.MustCompile(`^((identity_attributes|traits)\.[^.]+|application_data\.[^.]+\.[^.]+)$`)
-
-// permissionChanges is a checked permission list: the entries to store, and the attributes sent with read: false
-// and write: false on a patch. A list that replaces the stored one stores only the grants, because an all-false
-// entry is not stored; a patch also removes the attributes in removes.
+// permissionChanges is a checked permission list: the entries to store, and the IDs of the schema attributes sent
+// with read: false and write: false on a patch. A list that replaces the stored one stores only the grants,
+// because an all-false entry is not stored; a patch also removes the permissions on the attributes in removes.
 type permissionChanges struct {
 	grants  []store.PermissionRecord
 	removes []string
@@ -65,7 +59,7 @@ func resolvePermissions(ctx context.Context, orgID string, permissions []model.S
 	schema := &orgSchema{orgID: orgID}
 	seen := make(map[string]bool, len(permissions))
 	for _, p := range permissions {
-		if utf8.RuneCountInString(p.Attribute) > model.AttributeMaxLength || !attributePath.MatchString(p.Attribute) {
+		if !model.ValidAttributePath(p.Attribute) {
 			return permissionChanges{}, invalidPermission(fmt.Sprintf("The attribute '%s' must be "+
 				"identity_attributes.<name>, traits.<name> or application_data.<application_identifier>.<name>, "+
 				"of at most 255 characters.", p.Attribute))
@@ -76,18 +70,19 @@ func resolvePermissions(ctx context.Context, orgID string, permissions []model.S
 		}
 		seen[p.Attribute] = true
 
-		// On a patch, an all-false entry removes the attribute's permission, so it needs no schema attribute: it
-		// may remove one already gone from the schema.
 		grantsNothing := !p.Read && !p.Write
-		if grantsNothing && mode == patchList {
-			changes.removes = append(changes.removes, p.Attribute)
-			continue
-		}
-
 		scope, name, app := splitAttributePath(p.Attribute)
 		attribute, err := schema.find(ctx, name, app)
 		if err != nil {
 			return permissionChanges{}, err
+		}
+		// On a patch, an all-false entry removes the attribute's permission. An attribute no longer in the schema
+		// has none left to remove: its delete removed its permissions.
+		if grantsNothing && mode == patchList {
+			if attribute != nil {
+				changes.removes = append(changes.removes, attribute.AttributeID)
+			}
+			continue
 		}
 		if attribute == nil {
 			return permissionChanges{}, invalidPermission(fmt.Sprintf(

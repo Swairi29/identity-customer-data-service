@@ -19,6 +19,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,5 +31,25 @@ func TestSourceTypeValid(t *testing.T) {
 	}
 	for _, invalid := range []SourceType{"webhook", "Application", "IDENTITY_PROVIDER", "", "CRM"} {
 		assert.False(t, invalid.Valid(), invalid)
+	}
+}
+
+func TestValidAttributePath(t *testing.T) {
+	tests := []struct {
+		path  string
+		valid bool
+	}{
+		{"identity_attributes.email", true},
+		{"traits.loyalty_tier", true},
+		{"application_data.mobile_app.theme", true},
+		{"traits.address.city", false},                // a sub-attribute
+		{"application_data.theme", false},             // no application
+		{"profile.email", false},                      // not a scope
+		{"traits.", false},                            // no name
+		{"traits." + strings.Repeat("é", 248), true},  // 255 characters, more bytes
+		{"traits." + strings.Repeat("a", 249), false}, // 256 characters
+	}
+	for _, tc := range tests {
+		assert.Equal(t, tc.valid, ValidAttributePath(tc.path), tc.path)
 	}
 }

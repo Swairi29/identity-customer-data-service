@@ -29,24 +29,6 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/system/utils"
 )
 
-func TestAttributePath(t *testing.T) {
-	tests := []struct {
-		path  string
-		valid bool
-	}{
-		{"identity_attributes.email", true},
-		{"traits.loyalty_tier", true},
-		{"application_data.mobile_app.theme", true},
-		{"traits.address.city", false},    // a sub-attribute
-		{"application_data.theme", false}, // no application
-		{"profile.email", false},          // not a scope
-		{"traits.", false},                // no name
-	}
-	for _, tc := range tests {
-		assert.Equal(t, tc.valid, attributePath.MatchString(tc.path), tc.path)
-	}
-}
-
 func TestSplitAttributePath(t *testing.T) {
 	scope, name, app := splitAttributePath("application_data.mobile_app.theme")
 	assert.Equal(t, []string{constants.ApplicationData, "application_data.theme", "mobile_app"},

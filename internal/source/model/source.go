@@ -20,7 +20,11 @@
 // requests and responses.
 package model
 
-import "time"
+import (
+	"regexp"
+	"time"
+	"unicode/utf8"
+)
 
 // SourceType is the kind of a source, fixed when the source is created.
 type SourceType string
@@ -56,6 +60,16 @@ const (
 	// MaxAPIKeys is the most API keys a source has at the same time.
 	MaxAPIKeys = 2
 )
+
+// attributePath is the contract's pattern of a permission's attribute. It also makes the attribute top-level: a
+// sub-attribute such as traits.address.city has one more dot, which [^.]+ does not match.
+var attributePath = regexp.MustCompile(`^((identity_attributes|traits)\.[^.]+|application_data\.[^.]+\.[^.]+)$`)
+
+// ValidAttributePath reports whether path is a permission's attribute as the contract allows it: the path of a
+// top-level attribute, of at most AttributeMaxLength characters.
+func ValidAttributePath(path string) bool {
+	return utf8.RuneCountInString(path) <= AttributeMaxLength && attributePath.MatchString(path)
+}
 
 // SourceRecord is a source as CDS stores it, one row of the sources table. It is never written to a response:
 // the handlers build the response types from it.

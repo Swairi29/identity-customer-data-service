@@ -596,10 +596,10 @@ func TestSourcePermissions(t *testing.T) {
 		{Attribute: "identity_attributes.email", Read: true},
 		{Attribute: "traits.tier", Read: true, Write: true},
 	}, stored.Permissions, "sorted; the all-false entry is not stored")
-	var attributeID string
-	require.NoError(t, env.db.QueryRow(`SELECT attribute_id FROM source_attribute_permissions
-		WHERE attribute = 'application_data.mobile_app.theme'`).Scan(&attributeID))
-	assert.Equal(t, mobileTheme, attributeID, "the theme of mobile_app, not of web_app")
+	var n int
+	require.NoError(t, env.db.QueryRow(`SELECT COUNT(*) FROM source_attribute_permissions
+		WHERE attribute_id = ?`, mobileTheme).Scan(&n))
+	assert.Equal(t, 1, n, "the theme of mobile_app, not of web_app")
 
 	got, err := env.svc.GetSourcePermissions(env.ctx, env.org, created.SourceID)
 	require.NoError(t, err)

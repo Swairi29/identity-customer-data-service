@@ -140,14 +140,15 @@ func (s *SourceService) GetAllSources(ctx context.Context, org orgModel.Ref) ([]
 	return store.GetAllSources(ctx, org.ID)
 }
 
-// DeleteSource deletes a source of the organization with its API keys and permissions. A child organization
+// DeleteSource soft deletes a source of the organization: its API keys and permissions are deleted, its row is
+// kept as deleted and its name can be used again. A child organization
 // cannot delete one. The call is idempotent: a source that does not exist is not an error, so there is no lookup
 // first.
 func (s *SourceService) DeleteSource(ctx context.Context, org orgModel.Ref, sourceID string) error {
 	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
 		return err
 	}
-	return store.DeleteSource(ctx, sourceID, org.ID)
+	return store.DeleteSource(ctx, sourceID, org.ID, now())
 }
 
 // PatchSource changes the fields of a source that the patch sends, in one transaction, and returns the whole

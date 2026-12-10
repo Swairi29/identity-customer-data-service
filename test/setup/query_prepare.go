@@ -57,7 +57,7 @@ func CompleteStatement(name, statement string) string {
 	case "InsertSharePolicyTargets":
 		return fmt.Sprintf(statement, QueryPlaceholders(3))
 	case "InsertSourcePermissions":
-		return fmt.Sprintf(statement, QueryPlaceholders(6))
+		return fmt.Sprintf(statement, QueryPlaceholders(5))
 	case "DeleteSourcePermissionsOn":
 		return fmt.Sprintf(statement, "$2")
 	case "DeleteStaleIdentityClaimsForProfileSchema", "GetSharePoliciesByOwners", "GetStaleIdentityClaimNames",

@@ -34,6 +34,7 @@ import (
 
 	"github.com/wso2/identity-customer-data-service/internal/source/apikey"
 	"github.com/wso2/identity-customer-data-service/internal/source/model"
+	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	dbmodel "github.com/wso2/identity-customer-data-service/internal/system/database/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
@@ -209,7 +210,7 @@ func TestSourceStoreServerErrors(t *testing.T) {
 			_, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, noChange)
 			return err
 		}, errors2.UpdateSource.Code},
-		"DeleteSource": {func() error { return DeleteSource(ctx, source.SourceID, testOrgID) },
+		"DeleteSource": {func() error { return DeleteSource(ctx, source.SourceID, testOrgID, time.Now()) },
 			errors2.DeleteSource.Code},
 		"ReplaceSourcePermissions": {func() error {
 			_, err := ReplaceSourcePermissions(ctx, source.SourceID, testOrgID, nil, source.UpdatedAt)
@@ -310,8 +311,8 @@ func addAttribute(t *testing.T, db *sql.DB, attributeID, attribute string) {
 func addPermission(t *testing.T, db *sql.DB, sourceID, attributeID, attribute string, write bool) {
 	t.Helper()
 	addAttribute(t, db, attributeID, attribute)
-	_, err := db.Exec(`INSERT INTO source_attribute_permissions (source_id, attribute, attribute_id, org_id, can_read,
-		can_write) VALUES (?, ?, ?, ?, ?, ?)`, sourceID, attribute, attributeID, testOrgID, true, write)
+	_, err := db.Exec(`INSERT INTO source_attribute_permissions (source_id, attribute_id, org_id, can_read,
+		can_write) VALUES (?, ?, ?, ?, ?)`, sourceID, attributeID, testOrgID, true, write)
 	require.NoError(t, err)
 }
 
@@ -375,9 +376,9 @@ func TestGetAllSourcesTieBreak(t *testing.T) {
 	assert.Equal(t, ids, got)
 }
 
-// TestDeleteSourceCascades checks that one delete removes the source with its API keys and permissions, and
-// nothing of another source.
-func TestDeleteSourceCascades(t *testing.T) {
+// TestDeleteSourceSoftDeletes checks that a delete keeps the source's row as deleted, hides it from every read,
+// removes its API keys and permissions, frees its name, and touches nothing of another source.
+func TestDeleteSourceSoftDeletes(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
 	source := newSource(testOrgID, "Mobile App")
@@ -389,16 +390,27 @@ func TestDeleteSourceCascades(t *testing.T) {
 	require.NoError(t, AddSource(ctx, other, otherKey, nil))
 	addPermission(t, db, other.SourceID, "a-2", "traits.tier", false)
 
-	require.NoError(t, DeleteSource(ctx, source.SourceID, testOrgID))
+	require.NoError(t, DeleteSource(ctx, source.SourceID, testOrgID, time.Now().UTC()))
 
+	assert.Equal(t, 1, deletedSources(t, db), "the row of the deleted source is kept, marked as deleted")
+	assert.Equal(t, 2, count(t, db, "sources"), "the other source stays")
 	got, err := GetSource(ctx, source.SourceID, testOrgID)
 	require.NoError(t, err)
-	assert.Nil(t, got, "the source is gone")
-	assert.Equal(t, 1, count(t, db, "sources"), "the other source stays")
+	assert.Nil(t, got, "a deleted source is not found")
+	all, err := GetAllSources(ctx, testOrgID)
+	require.NoError(t, err)
+	assert.Equal(t, []model.Source{summaryOf(other)}, all, "a deleted source is not listed")
+	locked, err := LockSource(ctx, source.SourceID, testOrgID)
+	require.NoError(t, err)
+	assert.False(t, locked, "a deleted source cannot be changed")
 	assert.Equal(t, 1, count(t, db, "source_api_keys"), "the key of the deleted source is gone, the other stays")
 	assert.Equal(t, 1, count(t, db, "source_attribute_permissions"),
 		"the permission of the deleted source is gone, the other stays")
 	assert.Equal(t, 2, count(t, db, "profile_schema"), "the schema attributes are not touched")
+
+	again := newSource(testOrgID, "Mobile App")
+	againKey, _ := newKey(t)
+	assert.NoError(t, AddSource(ctx, again, againKey, nil), "the name of a deleted source can be used again")
 }
 
 func TestDeleteSourceIsIdempotentAndScoped(t *testing.T) {
@@ -408,14 +420,29 @@ func TestDeleteSourceIsIdempotentAndScoped(t *testing.T) {
 	key, _ := newKey(t)
 	require.NoError(t, AddSource(ctx, source, key, nil))
 
-	assert.NoError(t, DeleteSource(ctx, uuid.New().String(), testOrgID), "an unknown ID is not an error")
-	assert.NoError(t, DeleteSource(ctx, source.SourceID, "org-2"), "nor is another organization's source")
-	assert.Equal(t, 1, count(t, db, "sources"), "another organization cannot delete the source")
+	assert.NoError(t, DeleteSource(ctx, uuid.New().String(), testOrgID, time.Now().UTC()),
+		"an unknown ID is not an error")
+	assert.NoError(t, DeleteSource(ctx, source.SourceID, "org-2", time.Now().UTC()),
+		"nor is another organization's source")
+	assert.Zero(t, deletedSources(t, db), "another organization cannot delete the source")
 	assert.Equal(t, 1, count(t, db, "source_api_keys"), "nor its key")
 
-	require.NoError(t, DeleteSource(ctx, source.SourceID, testOrgID))
-	assert.NoError(t, DeleteSource(ctx, source.SourceID, testOrgID), "a second delete is not an error")
-	assert.Zero(t, count(t, db, "sources"))
+	first := time.Now().UTC().Truncate(time.Microsecond)
+	require.NoError(t, DeleteSource(ctx, source.SourceID, testOrgID, first))
+	assert.NoError(t, DeleteSource(ctx, source.SourceID, testOrgID, first.Add(time.Hour)),
+		"a second delete is not an error")
+	var deletedAt time.Time
+	require.NoError(t, db.QueryRow(`SELECT deleted_at FROM sources WHERE source_id = $1`, source.SourceID).
+		Scan(&deletedAt))
+	assert.True(t, first.Equal(deletedAt), "a second delete keeps the time of the first")
+}
+
+// deletedSources counts the rows of sources marked as deleted.
+func deletedSources(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	var n int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM sources WHERE deleted_at IS NOT NULL`).Scan(&n))
+	return n
 }
 
 // addSourceWithKey stores a source with one key and returns the key's ID.
@@ -749,7 +776,7 @@ func TestPatchSourcePermissions(t *testing.T) {
 	stored, err := PatchSourcePermissions(ctx, source.SourceID, testOrgID, []PermissionRecord{
 		{Attribute: "traits.tier", AttributeID: "a-tier", Read: true, Write: true},
 		{Attribute: "traits.email", AttributeID: "a-email", Read: true},
-	}, []string{"traits.city", "traits.none"}, updatedAt)
+	}, []string{"a-city", "a-none"}, updatedAt)
 	require.NoError(t, err)
 	assert.Equal(t, []model.SourcePermission{
 		{Attribute: "traits.age", Read: true},
@@ -767,11 +794,11 @@ func TestSourcePermissionsInBatches(t *testing.T) {
 	source := newSource(testOrgID, "Mobile App")
 	addSourceWithKey(t, source)
 	grants := make([]PermissionRecord, permissionBatchSize+1)
-	attributes := make([]string, len(grants))
+	attributeIDs := make([]string, len(grants))
 	for i := range grants {
-		attributes[i] = fmt.Sprintf("traits.a%03d", i)
-		addAttribute(t, db, fmt.Sprintf("a-%03d", i), attributes[i])
-		grants[i] = PermissionRecord{Attribute: attributes[i], AttributeID: fmt.Sprintf("a-%03d", i), Read: true}
+		attributeIDs[i] = fmt.Sprintf("a-%03d", i)
+		addAttribute(t, db, attributeIDs[i], fmt.Sprintf("traits.a%03d", i))
+		grants[i] = PermissionRecord{AttributeID: attributeIDs[i], Read: true}
 	}
 	updatedAt := source.UpdatedAt.Add(time.Hour)
 
@@ -779,9 +806,54 @@ func TestSourcePermissionsInBatches(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, stored, len(grants), "every batch is stored")
 
-	stored, err = PatchSourcePermissions(ctx, source.SourceID, testOrgID, nil, attributes, updatedAt)
+	stored, err = PatchSourcePermissions(ctx, source.SourceID, testOrgID, nil, attributeIDs, updatedAt)
 	require.NoError(t, err)
 	assert.Empty(t, stored, "every batch is removed")
+}
+
+// TestPermissionsFollowTheSchema checks that a read takes the path and the limits of a permission from its schema
+// attribute as it is now, not as it was when the permission was stored.
+func TestPermissionsFollowTheSchema(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	addSourceWithKey(t, source)
+	addPermission(t, db, source.SourceID, "a-tier", "traits.tier", true)
+	setAttribute := func(name, mutability string) {
+		t.Helper()
+		_, err := db.Exec(`UPDATE profile_schema SET attribute_name = ?, mutability = ? WHERE attribute_id = 'a-tier'`,
+			name, mutability)
+		require.NoError(t, err)
+	}
+
+	for _, c := range []struct {
+		name, mutability string
+		want             []model.SourcePermission
+	}{
+		{"traits.level", constants.MutabilityReadWrite, []model.SourcePermission{
+			{Attribute: "traits.level", Read: true, Write: true}}}, // a rename shows the new path
+		{"traits.level", constants.MutabilityReadOnly, []model.SourcePermission{
+			{Attribute: "traits.level", Read: true}}}, // readOnly loses write
+		{"traits.level", constants.MutabilityWriteOnly, []model.SourcePermission{
+			{Attribute: "traits.level", Write: true}}}, // writeOnly loses read
+		// Renamed out of what a permission can be on, the attribute's permission grants nothing and is left out:
+		{"traits.level.city", constants.MutabilityReadWrite, []model.SourcePermission{}},         // a sub-attribute
+		{"identity_attributes.level", constants.MutabilityReadWrite, []model.SourcePermission{}}, // another scope
+	} {
+		setAttribute(c.name, c.mutability)
+		got, err := GetSourcePermissions(ctx, source.SourceID, testOrgID)
+		require.NoError(t, err)
+		assert.Equal(t, c.want, got, c.mutability)
+	}
+
+	// Stored as write without read on a writeOnly attribute, the permission grants nothing once the attribute can
+	// be read: write needs read there, so it is left out.
+	_, err := db.Exec(`UPDATE source_attribute_permissions SET can_read = FALSE WHERE attribute_id = 'a-tier'`)
+	require.NoError(t, err)
+	setAttribute("traits.level", constants.MutabilityReadWrite)
+	got, err := GetSourcePermissions(ctx, source.SourceID, testOrgID)
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }
 
 func TestSourcePermissionsNotFound(t *testing.T) {
@@ -798,7 +870,7 @@ func TestSourcePermissionsNotFound(t *testing.T) {
 		stored, err := ReplaceSourcePermissions(ctx, id.sourceID, id.orgID, nil, later)
 		require.NoError(t, err)
 		assert.Nil(t, stored)
-		stored, err = PatchSourcePermissions(ctx, id.sourceID, id.orgID, nil, []string{"traits.age"}, later)
+		stored, err = PatchSourcePermissions(ctx, id.sourceID, id.orgID, nil, []string{"a-age"}, later)
 		require.NoError(t, err)
 		assert.Nil(t, stored)
 	}

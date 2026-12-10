@@ -24,7 +24,7 @@ The identity provider is not a source: it already sends its users to CDD through
 
 | Field | Rules |
 |---|---|
-| `name` | Required. 1–255 characters, spaces around it trimmed. Unique in the organization, case-sensitive: `Mobile App` and `mobile app` are two names. A taken name is a 409 (`CDS-18007`) |
+| `name` | Required. 1–255 characters, spaces around it trimmed. Unique among the organization's sources that are not deleted, case-sensitive: `Mobile App` and `mobile app` are two names. A taken name is a 409 (`CDS-18007`) |
 | `description` | Required. 1–1024 characters, spaces around it trimmed |
 | `icon_url` | Optional. An absolute `https` URL of at most 2048 characters. `null` on PATCH removes it |
 | `permissions` | Optional on create. See [Permissions](#permissions) |
@@ -42,7 +42,7 @@ All paths are under `/t/{org_handle}/cds/api/v1`.
 | `GET /sources` | List the sources, newest first | `source:view` |
 | `GET /sources/{sourceId}` | Read a source with its permissions | `source:view` |
 | `PATCH /sources/{sourceId}` | Change the name, description, icon or the whole permission list | `source:update` |
-| `DELETE /sources/{sourceId}` | Delete a source, with its keys and permissions | `source:delete` |
+| `DELETE /sources/{sourceId}` | Delete a source and its keys and permissions (see [Deleting a source](#deleting-a-source)) | `source:delete` |
 | `POST /sources/rotate-key?source_id=` | Create a new API key | `source:update` |
 | `GET /sources/rotate-key?source_id=` | List the API keys, without their values | `source:view` |
 | `DELETE /sources/rotate-key/{keyId}` | Delete an API key | `source:update` |
@@ -54,6 +54,13 @@ In a child organization, a request needs the `org:` form of the scope: `org:sour
 organizations have no write scopes for sources (see [Child organizations](#child-organizations)).
 
 A request body is at most 1 MiB; a larger one is a 400 (`CDS-18001`).
+
+## Deleting a source
+
+A delete removes the source's API keys, so they stop working at once, and its permissions. The source itself is
+kept as **deleted**: it is no longer returned by any call, cannot be changed, and its name can be used by a new
+source. Deleting it again, or deleting a source that does not exist, is a 204. The profiles it wrote are not
+changed.
 
 ---
 
@@ -100,6 +107,16 @@ A permission says what a source may do with one **top-level** attribute of the p
   - `write` needs `read`, except on a `writeOnly` attribute, which takes no `read`.
   - Identity attributes and `readOnly` attributes cannot get `write`.
 - **Sorted.** Responses list the permissions sorted by `attribute`.
+- **Schema changes.** A permission is stored against the schema attribute's ID, not its path, and is read with
+  the attribute as it is now:
+  - after a rename (or a new application identifier), it is returned with the new path;
+  - after a mutability change, it grants only what the attribute allows now: a `readOnly` attribute loses
+    `write`, a `writeOnly` one loses `read`, and a write-only grant on an attribute that is no longer `writeOnly`
+    grants nothing and is left out;
+  - an attribute renamed to a path a permission cannot be on (a sub-attribute, or a name of another scope) has
+    its permission left out.
+
+  These changes come from the schema, so they do not change the source's `updated_at`.
 - **Schema deletes.** Deleting a schema attribute also removes every permission on it.
 
 **An entry with `read: false` and `write: false`** grants nothing and is never stored:
@@ -107,7 +124,7 @@ A permission says what a source may do with one **top-level** attribute of the p
 | Where | What it does |
 |---|---|
 | `POST /sources`, `PATCH /sources/{sourceId}`, `PUT .../permissions` | The list replaces the stored one. The attribute must still exist in the schema; the entry is then left out |
-| `PATCH .../permissions` | Removes that attribute's permission. The attribute may already be gone from the schema |
+| `PATCH .../permissions` | Removes that attribute's permission. If the attribute is already gone from the schema, there is nothing left to remove and nothing happens |
 
 `POST /sources` and `PATCH /sources/{sourceId}` store the permissions in the same transaction as the source:
 if a permission is refused, nothing is stored.

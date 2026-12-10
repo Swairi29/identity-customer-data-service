@@ -332,9 +332,9 @@ CREATE TABLE dbo.background_jobs
 CREATE INDEX idx_background_jobs_tree ON dbo.background_jobs (primary_org_id, job_type);
 END;
 
--- Sources: the systems that send data to CDS, such as a webhook or an application.
--- A name is unique in its organization; the binary collation makes that case-sensitive. Timestamps are set by
--- CDS, in UTC.
+-- Sources: the systems that send data to CDS, such as a webhook or an application. A deleted source keeps its
+-- row, with deleted_at set, and frees its name: the name is unique among the sources that are not deleted.
+-- The binary collation makes the name case-sensitive. Timestamps are set by CDS, in UTC.
 IF OBJECT_ID(N'dbo.sources', N'U') IS NULL
 BEGIN
 CREATE TABLE dbo.sources
@@ -347,8 +347,9 @@ CREATE TABLE dbo.sources
     icon_url    NVARCHAR(2048) COLLATE Latin1_General_100_BIN2,
     created_at  DATETIME2(6) NOT NULL,
     updated_at  DATETIME2(6) NOT NULL,
-    CONSTRAINT uq_sources_org_id_name UNIQUE (org_id, name)
+    deleted_at  DATETIME2(6)
 );
+CREATE UNIQUE INDEX uq_sources_org_id_name ON dbo.sources (org_id, name) WHERE deleted_at IS NULL;
 CREATE INDEX idx_sources_org_id_created ON dbo.sources (org_id, created_at DESC);
 END;
 
@@ -369,17 +370,18 @@ END;
 
 -- What a source may read and write, one row per top-level schema attribute. An attribute without a row is
 -- denied. A row goes with its source, and with its schema attribute when that is deleted.
+-- The attribute's path is not stored: a read takes its name and mutability from the schema attribute, so a
+-- rename or a mutability change of the attribute shows at once.
 IF OBJECT_ID(N'dbo.source_attribute_permissions', N'U') IS NULL
 BEGIN
 CREATE TABLE dbo.source_attribute_permissions
 (
     source_id    NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES dbo.sources (source_id) ON DELETE CASCADE,
-    attribute    NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
     attribute_id NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES dbo.profile_schema (attribute_id) ON DELETE CASCADE,
     org_id       NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
     can_read     BIT NOT NULL,
     can_write    BIT NOT NULL,
-    PRIMARY KEY (source_id, attribute)
+    PRIMARY KEY (source_id, attribute_id)
 );
 -- A schema attribute delete finds the permissions of the attribute through this index, not by scanning the table.
 CREATE INDEX idx_source_attribute_permissions_attribute_id ON dbo.source_attribute_permissions (attribute_id);
