@@ -3310,11 +3310,9 @@ components:
       enum:
         - WEBHOOK
         - APPLICATION
-        - IDENTITY_PROVIDER
       description: |
         The kind of source, fixed when it is created: `WEBHOOK` (a system that pushes data over
-        HTTP, such as a CRM), `APPLICATION` (a web or mobile app of the organization) or
-        `IDENTITY_PROVIDER`.
+        HTTP, such as a CRM) or `APPLICATION` (a web or mobile app of the organization).
       example: APPLICATION
 
     Source:

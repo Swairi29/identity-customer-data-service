@@ -31,14 +31,12 @@ const (
 	TypeWebhook SourceType = "WEBHOOK"
 	// TypeApplication is a web or mobile application of the organization.
 	TypeApplication SourceType = "APPLICATION"
-	// TypeIdentityProvider is an identity provider.
-	TypeIdentityProvider SourceType = "IDENTITY_PROVIDER"
 )
 
 // Valid reports whether t is one of the source types. The comparison is exact, so "webhook" is not valid.
 func (t SourceType) Valid() bool {
 	switch t {
-	case TypeWebhook, TypeApplication, TypeIdentityProvider:
+	case TypeWebhook, TypeApplication:
 		return true
 	default:
 		return false

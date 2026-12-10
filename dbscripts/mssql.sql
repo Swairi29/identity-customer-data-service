@@ -332,7 +332,7 @@ CREATE TABLE dbo.background_jobs
 CREATE INDEX idx_background_jobs_tree ON dbo.background_jobs (primary_org_id, job_type);
 END;
 
--- Sources: the systems that send data to CDS, such as a webhook, an application or an identity provider.
+-- Sources: the systems that send data to CDS, such as a webhook or an application.
 -- A name is unique in its organization; the binary collation makes that case-sensitive. Timestamps are set by
 -- CDS, in UTC.
 IF OBJECT_ID(N'dbo.sources', N'U') IS NULL
@@ -381,4 +381,6 @@ CREATE TABLE dbo.source_attribute_permissions
     can_write    BIT NOT NULL,
     PRIMARY KEY (source_id, attribute)
 );
+-- A schema attribute delete finds the permissions of the attribute through this index, not by scanning the table.
+CREATE INDEX idx_source_attribute_permissions_attribute_id ON dbo.source_attribute_permissions (attribute_id);
 END;

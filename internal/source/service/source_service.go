@@ -84,7 +84,7 @@ func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref,
 	// taken name is a 400: nothing is compared with other sources until the request itself is valid.
 	var permissions permissionChanges
 	if req.Permissions.Set {
-		if permissions, err = resolvePermissions(ctx, org.ID, req.Permissions.Value); err != nil {
+		if permissions, err = resolvePermissions(ctx, org.ID, req.Permissions.Value, replaceList); err != nil {
 			return nil, err
 		}
 	}
@@ -125,7 +125,7 @@ func (s *SourceService) GetSource(ctx context.Context, org orgModel.Ref,
 	if source == nil {
 		return nil, sourceNotFound(org, sourceID)
 	}
-	permissions, err := store.GetSourcePermissions(ctx, sourceID)
+	permissions, err := store.GetSourcePermissions(ctx, sourceID, org.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +167,7 @@ func (s *SourceService) PatchSource(ctx context.Context, org orgModel.Ref, sourc
 	// entry with read: false and write: false is not stored, as on POST and PUT.
 	var grants *[]store.PermissionRecord
 	if patch.Permissions.Set {
-		resolved, err := resolvePermissions(ctx, org.ID, patch.Permissions.Value)
+		resolved, err := resolvePermissions(ctx, org.ID, patch.Permissions.Value, replaceList)
 		if err != nil {
 			return nil, err
 		}
@@ -198,7 +198,7 @@ func (s *SourceService) PatchSource(ctx context.Context, org orgModel.Ref, sourc
 		return nil, sourceNotFound(org, sourceID)
 	}
 
-	permissions, err := store.GetSourcePermissions(ctx, sourceID)
+	permissions, err := store.GetSourcePermissions(ctx, sourceID, org.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +276,7 @@ func (s *SourceService) GetSourcePermissions(ctx context.Context, org orgModel.R
 	if source == nil {
 		return nil, sourceNotFound(org, sourceID)
 	}
-	permissions, err := store.GetSourcePermissions(ctx, sourceID)
+	permissions, err := store.GetSourcePermissions(ctx, sourceID, org.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +295,7 @@ func (s *SourceService) PutSourcePermissions(ctx context.Context, org orgModel.R
 	if req.Permissions == nil {
 		return nil, invalidRequest(permissionsRequired)
 	}
-	changes, err := resolvePermissions(ctx, org.ID, req.Permissions)
+	changes, err := resolvePermissions(ctx, org.ID, req.Permissions, replaceList)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +317,7 @@ func (s *SourceService) PatchSourcePermissions(ctx context.Context, org orgModel
 	if len(req.Permissions) == 0 {
 		return nil, invalidRequest(permissionsEmpty)
 	}
-	changes, err := resolvePermissions(ctx, org.ID, req.Permissions)
+	changes, err := resolvePermissions(ctx, org.ID, req.Permissions, patchList)
 	if err != nil {
 		return nil, err
 	}

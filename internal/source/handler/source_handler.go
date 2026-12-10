@@ -280,16 +280,24 @@ func (h *SourceHandler) changePermissions(w http.ResponseWriter, r *http.Request
 	utils.RespondJSON(w, http.StatusOK, permissions, "source")
 }
 
-// decodeBody reads the JSON body of a request into v, refusing a field v does not have. When the body cannot be
-// read, it writes the 400 and returns false.
+// maxBodyBytes is the largest request body a source endpoint reads, far above any real request: a permission
+// list for hundreds of attributes is a few tens of KB.
+const maxBodyBytes = 1 << 20
+
+// decodeBody reads the JSON body of a request into v, refusing a field v does not have and a body over
+// maxBodyBytes. When the body cannot be read, it writes the 400 and returns false.
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	decoder := json.NewDecoder(r.Body)
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(v); err != nil {
 		description := utils.HandleDecodeError(err, "source")
 		var missing *model.MissingPermissionField
-		if errors.As(err, &missing) {
+		var tooLarge *http.MaxBytesError
+		switch {
+		case errors.As(err, &missing):
 			description = missing.Error()
+		case errors.As(err, &tooLarge):
+			description = "The request body must be at most 1 MiB."
 		}
 		utils.HandleError(w, errors2.NewClientError(errors2.ErrorMessage{
 			Code:        errors2.InvalidSourceRequest.Code,

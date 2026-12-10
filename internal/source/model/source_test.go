@@ -25,10 +25,10 @@ import (
 )
 
 func TestSourceTypeValid(t *testing.T) {
-	for _, valid := range []SourceType{TypeWebhook, TypeApplication, TypeIdentityProvider} {
+	for _, valid := range []SourceType{TypeWebhook, TypeApplication} {
 		assert.True(t, valid.Valid(), valid)
 	}
-	for _, invalid := range []SourceType{"webhook", "Application", "IDENTITY PROVIDER", "", "CRM"} {
+	for _, invalid := range []SourceType{"webhook", "Application", "IDENTITY_PROVIDER", "", "CRM"} {
 		assert.False(t, invalid.Valid(), invalid)
 	}
 }

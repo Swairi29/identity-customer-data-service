@@ -188,13 +188,12 @@ func TestAddSourceWithPermissions(t *testing.T) {
 	created, err := env.svc.AddSource(env.ctx, env.org, decode(t, `{"name": "n", "type": "WEBHOOK",
 		"description": "d", "permissions": [
 		{"attribute": "traits.tier", "read": true, "write": true},
-		{"attribute": "traits.age", "read": true, "write": false},
-		{"attribute": "traits.not_in_schema", "read": false, "write": false}]}`))
+		{"attribute": "traits.age", "read": true, "write": false}]}`))
 	require.NoError(t, err)
 	assert.Equal(t, []model.SourcePermission{
 		{Attribute: "traits.age", Read: true},
 		{Attribute: "traits.tier", Read: true, Write: true},
-	}, created.Permissions, "sorted; the all-false entry is not stored")
+	}, created.Permissions, "sorted")
 
 	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)
 	require.NoError(t, err)
@@ -572,6 +571,7 @@ func TestSourcePermissions(t *testing.T) {
 	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
 	require.NoError(t, err)
 	env.addAttribute(t, constants.Traits, "traits.tier", "")
+	env.addAttribute(t, constants.Traits, "traits.age", "")
 	env.addAttribute(t, constants.IdentityAttributes, "identity_attributes.email", "")
 	mobileTheme := env.addAttribute(t, constants.ApplicationData, "application_data.theme", "mobile_app")
 	env.addAttribute(t, constants.ApplicationData, "application_data.theme", "web_app")
@@ -580,7 +580,7 @@ func TestSourcePermissions(t *testing.T) {
 		{"attribute": "traits.tier", "read": true, "write": true},
 		{"attribute": "identity_attributes.email", "read": true, "write": false},
 		{"attribute": "application_data.mobile_app.theme", "read": true, "write": true},
-		{"attribute": "traits.not_in_schema", "read": false, "write": false}]`))
+		{"attribute": "traits.age", "read": false, "write": false}]`))
 	require.NoError(t, err)
 	assert.Equal(t, []model.SourcePermission{
 		{Attribute: "application_data.mobile_app.theme", Read: true, Write: true},
@@ -598,8 +598,9 @@ func TestSourcePermissions(t *testing.T) {
 
 	patched, err := env.svc.PatchSourcePermissions(env.ctx, env.org, created.SourceID, permissions(t, `[
 		{"attribute": "application_data.mobile_app.theme", "read": false, "write": false},
+		{"attribute": "traits.not_in_schema", "read": false, "write": false},
 		{"attribute": "traits.tier", "read": true, "write": false}]`))
-	require.NoError(t, err)
+	require.NoError(t, err, "a patch may remove an attribute that is not in the schema")
 	assert.Equal(t, []model.SourcePermission{
 		{Attribute: "identity_attributes.email", Read: true},
 		{Attribute: "traits.tier", Read: true},
@@ -623,6 +624,8 @@ func TestSourcePermissionsRefused(t *testing.T) {
 	}{
 		"not in the schema": {`[{"attribute": "traits.age", "read": true, "write": false}]`, invalid,
 			"not in the profile schema"},
+		"not in the schema, all false": {`[{"attribute": "traits.loyalty_teir", "read": false, "write": false}]`,
+			invalid, "not in the profile schema"},
 		"another application": {`[{"attribute": "application_data.web_app.theme", "read": true, "write": false}]`,
 			invalid, "not in the profile schema"},
 		"repeated": {`[{"attribute": "traits.tier", "read": true, "write": false},

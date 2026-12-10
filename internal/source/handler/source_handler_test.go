@@ -199,6 +199,17 @@ func TestAddSourceRefusesABadBody(t *testing.T) {
 	assert.Zero(t, count, "a refused request stores nothing")
 }
 
+// TestSourceHandlersRefuseABodyOverTheLimit sends a valid body after 1 MiB of spaces: without the limit it would
+// be a 201. Every handler with a body reads it through decodeBody, so one handler shows the limit.
+func TestSourceHandlersRefuseABodyOverTheLimit(t *testing.T) {
+	env := newSourceHandlerEnv(t)
+	body := strings.Repeat(" ", maxBodyBytes) + validBody
+	recorder := env.call(t, env.h.AddSource, http.MethodPost, env.auth.ValidToken, body, "")
+	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+	assert.Equal(t, "CDS-18001", errorCode(t, recorder))
+	assert.Contains(t, recorder.Body.String(), "at most 1 MiB")
+}
+
 // TestSourceHandlersRefuseAnIDThatIsNotAUUID checks that each handler with a sourceId in its path checks it. The
 // formats refused are TestParseUUID's.
 func TestSourceHandlersRefuseAnIDThatIsNotAUUID(t *testing.T) {

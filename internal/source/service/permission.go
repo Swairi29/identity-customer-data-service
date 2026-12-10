@@ -39,18 +39,28 @@ import (
 var attributePath = regexp.MustCompile(`^((identity_attributes|traits)\.[^.]+|application_data\.[^.]+\.[^.]+)$`)
 
 // permissionChanges is a checked permission list: the entries to store, and the attributes sent with read: false
-// and write: false. PUT and POST store only the grants, because an all-false entry is not stored; PATCH also
-// removes the attributes in removes.
+// and write: false on a patch. A list that replaces the stored one stores only the grants, because an all-false
+// entry is not stored; a patch also removes the attributes in removes.
 type permissionChanges struct {
 	grants  []store.PermissionRecord
 	removes []string
 }
 
+// listMode says what a permission list does to the stored one.
+type listMode int
+
+const (
+	// replaceList is a list that replaces the stored one: POST and PATCH /sources, PUT /sources/{id}/permissions.
+	replaceList listMode = iota
+	// patchList is a list that changes only the attributes sent: PATCH /sources/{id}/permissions.
+	patchList
+)
+
 // resolvePermissions checks every entry of a permission list against the contract and the profile schema of the
 // organization, and returns what to store with the ID of each schema attribute. The first entry that breaks a
 // rule is a 400 that names its attribute.
-func resolvePermissions(ctx context.Context, orgID string,
-	permissions []model.SourcePermission) (permissionChanges, error) {
+func resolvePermissions(ctx context.Context, orgID string, permissions []model.SourcePermission,
+	mode listMode) (permissionChanges, error) {
 	var changes permissionChanges
 	seen := make(map[string]bool, len(permissions))
 	for _, p := range permissions {
@@ -65,9 +75,10 @@ func resolvePermissions(ctx context.Context, orgID string,
 		}
 		seen[p.Attribute] = true
 
-		// An all-false entry grants nothing, so it needs no schema attribute: on PATCH it removes one that may
-		// already be gone from the schema, with its permission.
-		if !p.Read && !p.Write {
+		// On a patch, an all-false entry removes the attribute's permission, so it needs no schema attribute: it
+		// may remove one already gone from the schema.
+		grantsNothing := !p.Read && !p.Write
+		if grantsNothing && mode == patchList {
 			changes.removes = append(changes.removes, p.Attribute)
 			continue
 		}
@@ -80,6 +91,9 @@ func resolvePermissions(ctx context.Context, orgID string,
 		if attribute == nil {
 			return permissionChanges{}, invalidPermission(fmt.Sprintf(
 				"The attribute '%s' is not in the profile schema of the organization.", p.Attribute))
+		}
+		if grantsNothing {
+			continue // in a list that replaces the stored one, an all-false entry is checked but not stored
 		}
 		if err := checkGrant(p, scope, attribute.Mutability); err != nil {
 			return permissionChanges{}, err

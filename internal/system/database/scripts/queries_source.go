@@ -34,10 +34,10 @@ var GetSource = newQuery("CDS-SRC-03",
 	`SELECT source_id, org_id, name, type, description, icon_url, created_at, updated_at
 	FROM sources WHERE source_id = $1 AND org_id = $2`)
 
-// GetSourcePermissions returns the permissions of a source, sorted by attribute.
+// GetSourcePermissions returns the permissions of a source of an organization, sorted by attribute.
 var GetSourcePermissions = newQuery("CDS-SRC-04",
 	`SELECT attribute, can_read, can_write FROM source_attribute_permissions
-	WHERE source_id = $1 ORDER BY attribute`)
+	WHERE source_id = $1 AND org_id = $2 ORDER BY attribute`)
 
 // GetAllSources returns the sources of an organization, newest first. source_id breaks a tie between two sources
 // created in the same microsecond, so the order is the same on every call and every database.
@@ -68,15 +68,8 @@ var UpdateSource = newQuery("CDS-SRC-08",
 var GetSourceAPIKeys = newQuery("CDS-SRC-09",
 	`SELECT key_id FROM source_api_keys WHERE source_id = $1 AND org_id = $2 ORDER BY created_at DESC, key_id`)
 
-// LockSourceAPIKey returns the source of an API key of an organization and locks the key's row until the
-// transaction ends. A key delete runs it first, so it reads nothing before it holds its locks: on MySQL, whose
-// transactions keep the view of their first plain read, a plain read here would let the later count of the
-// source's keys miss a key deleted in the meantime. The inbuilt database takes its write lock when the transaction
-// begins, so it needs no row lock. SQL Server takes the lock with a table hint, in queries_mssql.go.
-var LockSourceAPIKey = newQuery("CDS-SRC-10",
-	`SELECT source_id FROM source_api_keys WHERE key_id = $1 AND org_id = $2
-	FOR UPDATE`,
-	`SELECT source_id FROM source_api_keys WHERE key_id = $1 AND org_id = $2`)
+// CDS-SRC-10 (LockSourceAPIKey) is retired: a key delete locked the key before its source, the reverse of a
+// source delete, and the two could deadlock.
 
 // DeleteSourceAPIKey deletes an API key of an organization.
 var DeleteSourceAPIKey = newQuery("CDS-SRC-11", `DELETE FROM source_api_keys WHERE key_id = $1 AND org_id = $2`)
@@ -99,3 +92,19 @@ var DeleteSourcePermission = newQuery("CDS-SRC-14",
 
 // TouchSource sets the updated_at of a source of an organization, for a change of its permissions.
 var TouchSource = newQuery("CDS-SRC-15", `UPDATE sources SET updated_at = $1 WHERE source_id = $2 AND org_id = $3`)
+
+// GetSourceOfAPIKey returns the source of an API key of an organization, without a lock. A key delete runs it to
+// find which source to lock: every write to a source's keys locks the source first, as a source delete does.
+var GetSourceOfAPIKey = newQuery("CDS-SRC-16",
+	`SELECT source_id FROM source_api_keys WHERE key_id = $1 AND org_id = $2`)
+
+// LockSourceAPIKeys returns the key IDs of a source of an organization and locks their rows until the transaction
+// ends. A key delete runs it after it locks the source, to count the keys. It is a locking read so that it sees
+// the latest keys: on MySQL a plain read would return the view of the transaction's first plain read
+// (GetSourceOfAPIKey), and could miss a key deleted in the meantime. The inbuilt database takes its write lock
+// when the transaction begins, so it needs no row lock. SQL Server takes the lock with a table hint, in
+// queries_mssql.go.
+var LockSourceAPIKeys = newQuery("CDS-SRC-17",
+	`SELECT key_id FROM source_api_keys WHERE source_id = $1 AND org_id = $2
+	FOR UPDATE`,
+	`SELECT key_id FROM source_api_keys WHERE source_id = $1 AND org_id = $2`)

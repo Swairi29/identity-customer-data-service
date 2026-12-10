@@ -242,11 +242,12 @@ func DeleteSource(ctx context.Context, sourceID, orgID string) error {
 	return err
 }
 
-// GetSourcePermissions returns the permissions of a source, sorted by attribute. It returns an empty list, never
-// nil, when the source has none, so a response shows "permissions": [].
-func GetSourcePermissions(ctx context.Context, sourceID string) ([]model.SourcePermission, error) {
+// GetSourcePermissions returns the permissions of a source of the organization, sorted by attribute. It returns an
+// empty list, never nil, when the source has none or belongs to another organization, so a response shows
+// "permissions": [].
+func GetSourcePermissions(ctx context.Context, sourceID, orgID string) ([]model.SourcePermission, error) {
 	results, err := query(ctx, errors2.GetSource, "Failed to fetch the permissions of the source.",
-		scripts.GetSourcePermissions, sourceID)
+		scripts.GetSourcePermissions, sourceID, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +328,7 @@ func changePermissions(ctx context.Context, sourceID, orgID string, updatedAt ti
 			return serverError(errors2.SourcePermissions, "Failed to set the updated_at of the source.", err)
 		}
 		results, err := query(txCtx, errors2.SourcePermissions, "Failed to read the permissions of the source.",
-			scripts.GetSourcePermissions, sourceID)
+			scripts.GetSourcePermissions, sourceID, orgID)
 		if err != nil {
 			return err
 		}
@@ -410,32 +411,41 @@ func AddSourceAPIKey(ctx context.Context, sourceID, orgID string, key KeyRecord)
 	return keyIDs, nil
 }
 
-// DeleteSourceAPIKey deletes an API key of the organization in one transaction. It locks the key's row and then
-// its source's row before it counts the source's keys, so two deletes of the keys of one source wait for each
-// other and cannot both pass the count. It returns ErrKeyNotFound when the organization has no such key, and
-// ErrLastKey when it is the only key of its source; in both cases nothing is deleted.
+// DeleteSourceAPIKey deletes an API key of the organization in one transaction. It locks the key's source before
+// the keys, the order a source delete takes them in (the source row, then the keys by cascade), so the two wait
+// for each other instead of deadlocking. Two deletes of the keys of one source also wait for each other at the
+// source, so they cannot both pass the count. It returns ErrKeyNotFound when the organization has no such key, or
+// when the key or its source is deleted before the lock is held, and ErrLastKey when it is the only key of its
+// source; in both cases nothing is deleted.
 func DeleteSourceAPIKey(ctx context.Context, keyID, orgID string) error {
 	return inTx(ctx, errors2.SourceAPIKey, "delete an API key", func(tx *dbmodel.Tx) error {
 		txCtx := dbmodel.ContextWithTx(ctx, tx)
-		found, err := query(txCtx, errors2.SourceAPIKey, "Failed to lock the API key.", scripts.LockSourceAPIKey,
-			keyID, orgID)
+		found, err := query(txCtx, errors2.SourceAPIKey, "Failed to find the source of the API key.",
+			scripts.GetSourceOfAPIKey, keyID, orgID)
 		if err != nil {
 			return err
 		}
 		if len(found) == 0 {
 			return ErrKeyNotFound
 		}
-		// While the key's row is locked, neither another key delete nor a delete of the source (whose cascade
-		// deletes the key) can remove it, so the key and its source stay until this transaction ends.
 		sourceID := rows.String(found[0], "source_id")
-		if _, err := query(txCtx, errors2.SourceAPIKey, "Failed to lock the source.", scripts.LockSource,
-			sourceID, orgID); err != nil {
-			return err
-		}
-		keys, err := query(txCtx, errors2.SourceAPIKey, "Failed to list the API keys of the source.",
-			scripts.GetSourceAPIKeys, sourceID, orgID)
+		locked, err := query(txCtx, errors2.SourceAPIKey, "Failed to lock the source.", scripts.LockSource,
+			sourceID, orgID)
 		if err != nil {
 			return err
+		}
+		if len(locked) == 0 {
+			return ErrKeyNotFound // the source, and its keys with it, was deleted after the first read
+		}
+		keys, err := query(txCtx, errors2.SourceAPIKey, "Failed to lock the API keys of the source.",
+			scripts.LockSourceAPIKeys, sourceID, orgID)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(keys, func(row map[string]interface{}) bool {
+			return rows.String(row, "key_id") == keyID
+		}) {
+			return ErrKeyNotFound // another delete removed the key after the first read
 		}
 		if len(keys) == 1 {
 			return ErrLastKey

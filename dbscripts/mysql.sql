@@ -305,7 +305,7 @@ CREATE TABLE IF NOT EXISTS background_jobs
     INDEX idx_background_jobs_tree (primary_org_id, job_type)
 );
 
--- Sources: the systems that send data to CDS, such as a webhook, an application or an identity provider.
+-- Sources: the systems that send data to CDS, such as a webhook or an application.
 -- A name is unique in its organization; utf8mb4_bin makes that case-sensitive. Timestamps are set by CDS, in UTC.
 CREATE TABLE IF NOT EXISTS sources
 (

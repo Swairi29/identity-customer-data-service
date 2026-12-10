@@ -373,7 +373,7 @@ CREATE TABLE IF NOT EXISTS background_jobs
 );
 CREATE INDEX IF NOT EXISTS idx_background_jobs_tree ON background_jobs (primary_org_id, job_type);
 
--- Sources: the systems that send data to CDS, such as a webhook, an application or an identity provider.
+-- Sources: the systems that send data to CDS, such as a webhook or an application.
 -- A name is unique in its organization. Timestamps are set by CDS, in UTC.
 CREATE TABLE IF NOT EXISTS sources
 (
@@ -413,3 +413,5 @@ CREATE TABLE IF NOT EXISTS source_attribute_permissions
     can_write    BOOLEAN      NOT NULL,
     PRIMARY KEY (source_id, attribute)
 );
+-- A schema attribute delete finds the permissions of the attribute through this index, not by scanning the table.
+CREATE INDEX IF NOT EXISTS idx_source_attribute_permissions_attribute_id ON source_attribute_permissions (attribute_id);

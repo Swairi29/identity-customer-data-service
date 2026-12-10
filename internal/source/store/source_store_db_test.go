@@ -178,7 +178,7 @@ func TestGetSourcePermissions(t *testing.T) {
 	key, _ := newKey(t)
 	require.NoError(t, AddSource(ctx, source, key, nil))
 
-	permissions, err := GetSourcePermissions(ctx, source.SourceID)
+	permissions, err := GetSourcePermissions(ctx, source.SourceID, testOrgID)
 	require.NoError(t, err)
 	assert.NotNil(t, permissions, "an empty list, not nil")
 	assert.Empty(t, permissions)
@@ -187,12 +187,16 @@ func TestGetSourcePermissions(t *testing.T) {
 	addPermission(t, db, source.SourceID, "a-2", "traits.tier", true)
 	addPermission(t, db, source.SourceID, "a-1", "traits.age", false)
 
-	permissions, err = GetSourcePermissions(ctx, source.SourceID)
+	permissions, err = GetSourcePermissions(ctx, source.SourceID, testOrgID)
 	require.NoError(t, err)
 	assert.Equal(t, []model.SourcePermission{
 		{Attribute: "traits.age", Read: true, Write: false},
 		{Attribute: "traits.tier", Read: true, Write: true},
 	}, permissions, "sorted by attribute")
+
+	permissions, err = GetSourcePermissions(ctx, source.SourceID, "org-2")
+	require.NoError(t, err)
+	assert.Empty(t, permissions, "another organization reads none")
 }
 
 // addAttribute stores a trait of the profile schema, which a permission must name.
@@ -785,7 +789,7 @@ func TestDeletingASchemaAttributeRemovesItsPermission(t *testing.T) {
 	_, err := db.Exec("DELETE FROM profile_schema WHERE attribute_id = ?", "a-age")
 	require.NoError(t, err)
 
-	stored, err := GetSourcePermissions(context.Background(), source.SourceID)
+	stored, err := GetSourcePermissions(context.Background(), source.SourceID, testOrgID)
 	require.NoError(t, err)
 	assert.Equal(t, []model.SourcePermission{{Attribute: "traits.tier", Read: true}}, stored)
 }
@@ -803,7 +807,7 @@ func TestReplaceSourcePermissionsRollsBack(t *testing.T) {
 	}, source.UpdatedAt.Add(time.Hour))
 	require.Error(t, err)
 
-	stored, err := GetSourcePermissions(context.Background(), source.SourceID)
+	stored, err := GetSourcePermissions(context.Background(), source.SourceID, testOrgID)
 	require.NoError(t, err)
 	assert.Equal(t, []model.SourcePermission{{Attribute: "traits.age", Read: true}}, stored)
 	assert.Equal(t, source.UpdatedAt, sourceUpdatedAt(t, source.SourceID))
@@ -812,7 +816,7 @@ func TestReplaceSourcePermissionsRollsBack(t *testing.T) {
 // storedPermissions reads the permissions of a source as stored.
 func storedPermissions(t *testing.T, sourceID string) []model.SourcePermission {
 	t.Helper()
-	stored, err := GetSourcePermissions(context.Background(), sourceID)
+	stored, err := GetSourcePermissions(context.Background(), sourceID, testOrgID)
 	require.NoError(t, err)
 	return stored
 }

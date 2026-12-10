@@ -205,6 +205,30 @@ func Test_Source(t *testing.T) {
 		assert.Equal(t, 1, sourceRows(t, "source_api_keys", source.SourceID), "never no key")
 	})
 
+	// A key delete and a delete of its source take their locks in the same order (the source, then the keys), so
+	// they never deadlock. Repeated, because one run may not overlap.
+	t.Run("KeyAndSourceDeleteRace", func(t *testing.T) {
+		org := sourceTestOrg(t)
+		for i := 0; i < 10; i++ {
+			source, err := svc.AddSource(ctx, org, sourceRequest(t, fmt.Sprintf("Mobile App %d", i), "d", ""))
+			require.NoError(t, err)
+			rotated, err := svc.CreateSourceAPIKey(ctx, org, source.SourceID)
+			require.NoError(t, err)
+
+			errs := inParallel(2, func(call int) error {
+				if call == 0 {
+					return svc.DeleteSourceAPIKey(ctx, org, rotated.APIKeys[0].KeyID)
+				}
+				return svc.DeleteSource(ctx, org, source.SourceID)
+			})
+			if errs[0] != nil { // the source went first, and its keys with it
+				requireSourceError(t, errs[0], errors2.SourceAPIKeyNotFound.Code)
+			}
+			require.NoError(t, errs[1])
+			assert.Zero(t, sourceRows(t, "source_api_keys", source.SourceID), "the keys go with the source")
+		}
+	})
+
 	t.Run("RenameRace", func(t *testing.T) {
 		org := sourceTestOrg(t)
 		ids := make([]string, 4)

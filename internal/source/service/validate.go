@@ -95,7 +95,7 @@ func validateSourceRequest(req model.SourceRequest) (model.SourceRecord, error) 
 	}
 	if !req.Type.Valid() {
 		return model.SourceRecord{}, invalidRequest(
-			"The type must be one of WEBHOOK, APPLICATION or IDENTITY_PROVIDER.")
+			"The type must be WEBHOOK or APPLICATION.")
 	}
 	description, ok := trimLength(req.Description, model.DescriptionMaxLength)
 	if !ok {

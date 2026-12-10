@@ -301,8 +301,8 @@ BEGIN
     )~');
     ddl('CREATE INDEX idx_background_jobs_tree ON background_jobs (primary_org_id, job_type)');
 
-    -- Sources: the systems that send data to CDS, such as a webhook, an application or an identity provider. A
-    -- name is unique in its organization; Oracle compares text case-sensitively. Timestamps are set by CDS, in UTC.
+    -- Sources: the systems that send data to CDS, such as a webhook or an application. A name is unique in its
+    -- organization; Oracle compares text case-sensitively. Timestamps are set by CDS, in UTC.
     ddl(q'~CREATE TABLE sources
     (
         source_id   VARCHAR2(36 CHAR) NOT NULL PRIMARY KEY,
@@ -341,5 +341,8 @@ BEGIN
         can_write    NUMBER(1) NOT NULL CHECK (can_write IN (0, 1)),
         CONSTRAINT pk_source_attribute_permissions PRIMARY KEY (source_id, attribute)
     )~');
+    -- A schema attribute delete finds the permissions of the attribute through this index, not by scanning the
+    -- table and locking it.
+    ddl('CREATE INDEX idx_source_attribute_permissions_attribute_id ON source_attribute_permissions (attribute_id)');
 END;
 /
