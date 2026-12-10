@@ -22,6 +22,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"testing"
@@ -34,7 +35,10 @@ import (
 	"github.com/wso2/identity-customer-data-service/internal/source/apikey"
 	"github.com/wso2/identity-customer-data-service/internal/source/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
+	dbmodel "github.com/wso2/identity-customer-data-service/internal/system/database/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
+	"github.com/wso2/identity-customer-data-service/internal/system/database/scripts"
+	errors2 "github.com/wso2/identity-customer-data-service/internal/system/errors"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/test/setup"
 )
@@ -150,9 +154,101 @@ func TestAddSourceRollsBack(t *testing.T) {
 
 	sameHash := KeyRecord{KeyID: uuid.New().String(), Hash: key.Hash, CreatedAt: key.CreatedAt}
 	err := AddSource(ctx, newSource(testOrgID, "Web App"), sameHash, nil)
-	require.Error(t, err)
+	requireServerError(t, err, errors2.SourceAPIKey.Code)
 	assert.NotErrorIs(t, err, ErrNameTaken, "a repeated key hash is not a name conflict")
 	assert.Equal(t, 1, count(t, db, "sources"), "the source of the failed key is rolled back")
+}
+
+// TestInTxRollsBackOnPanic checks that a panic after a write rolls the transaction back, and still panics: the
+// insert is gone, and the transaction no longer holds the database, so the next write goes through.
+func TestInTxRollsBackOnPanic(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+
+	assert.Panics(t, func() {
+		_ = inTx(ctx, errors2.AddSource, "add a source", func(tx *dbmodel.Tx) error {
+			_, err := tx.ExecContext(ctx, scripts.InsertSource, source.SourceID, source.OrgID, source.Name,
+				string(source.Type), source.Description, nil, source.CreatedAt, source.UpdatedAt)
+			require.NoError(t, err)
+			panic("after the insert")
+		})
+	})
+	assert.Zero(t, count(t, db, "sources"), "the insert is rolled back")
+	key, _ := newKey(t)
+	require.NoError(t, AddSource(ctx, source, key, nil), "the next write is not blocked")
+}
+
+// TestSourceStoreServerErrors runs every store call on a database client that fails, and checks each returns a
+// server error with the code of its operation, CDS-15701 to CDS-15707. A failed insert in a transaction, and that
+// nothing of it is kept, is tested by TestAddSourceRollsBack and TestReplaceSourcePermissionsRollsBack.
+func TestSourceStoreServerErrors(t *testing.T) {
+	db := newTestDB(t)
+	require.NoError(t, db.Close())
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	key, _ := newKey(t)
+	noChange := func(*model.SourceRecord) {}
+
+	for name, tc := range map[string]struct {
+		call func() error
+		code string
+	}{
+		"AddSource": {func() error { return AddSource(ctx, source, key, nil) }, errors2.AddSource.Code},
+		"GetSource": {func() error { _, err := GetSource(ctx, source.SourceID, testOrgID); return err },
+			errors2.GetSource.Code},
+		"GetSourcePermissions": {func() error {
+			_, err := GetSourcePermissions(ctx, source.SourceID, testOrgID)
+			return err
+		}, errors2.GetSource.Code},
+		"GetSourceAPIKeys": {func() error { _, err := GetSourceAPIKeys(ctx, source.SourceID, testOrgID); return err },
+			errors2.GetSource.Code},
+		"GetAllSources": {func() error { _, err := GetAllSources(ctx, testOrgID); return err },
+			errors2.ListSources.Code},
+		"UpdateSource": {func() error {
+			_, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, noChange)
+			return err
+		}, errors2.UpdateSource.Code},
+		"DeleteSource": {func() error { return DeleteSource(ctx, source.SourceID, testOrgID) },
+			errors2.DeleteSource.Code},
+		"ReplaceSourcePermissions": {func() error {
+			_, err := ReplaceSourcePermissions(ctx, source.SourceID, testOrgID, nil, source.UpdatedAt)
+			return err
+		}, errors2.SourcePermissions.Code},
+		"PatchSourcePermissions": {func() error {
+			_, err := PatchSourcePermissions(ctx, source.SourceID, testOrgID, nil, nil, source.UpdatedAt)
+			return err
+		}, errors2.SourcePermissions.Code},
+		"InTransaction": {func() error {
+			return InTransaction(ctx, errors2.SourceAPIKey, "add an API key", func(context.Context) error {
+				return nil
+			})
+		}, errors2.SourceAPIKey.Code},
+		"LockSource": {func() error { _, err := LockSource(ctx, source.SourceID, testOrgID); return err },
+			errors2.SourceAPIKey.Code},
+		"GetSourceOfAPIKey": {func() error { _, err := GetSourceOfAPIKey(ctx, key.KeyID, testOrgID); return err },
+			errors2.SourceAPIKey.Code},
+		"LockSourceAPIKeys": {func() error {
+			_, err := LockSourceAPIKeys(ctx, source.SourceID, testOrgID)
+			return err
+		}, errors2.SourceAPIKey.Code},
+		"InsertSourceAPIKey": {func() error { return InsertSourceAPIKey(ctx, source.SourceID, testOrgID, key) },
+			errors2.SourceAPIKey.Code},
+		"DeleteSourceAPIKey": {func() error { return DeleteSourceAPIKey(ctx, key.KeyID, testOrgID) },
+			errors2.SourceAPIKey.Code},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireServerError(t, tc.call(), tc.code)
+		})
+	}
+}
+
+// requireServerError checks that err is a server error with the code, which the handler turns into a 500.
+func requireServerError(t *testing.T, err error, code string) {
+	t.Helper()
+	var serverErr *errors2.ServerError
+	require.True(t, errors.As(err, &serverErr), "want a server error %s, got %v", code, err)
+	assert.Equal(t, code, serverErr.Code)
 }
 
 func TestGetSourceNotFound(t *testing.T) {
@@ -483,8 +579,7 @@ func sourceWithKeys(t *testing.T, source model.SourceRecord, first KeyRecord, mo
 	ids := make([]string, 0, 1+len(more))
 	ids = append(ids, first.KeyID)
 	for _, key := range more {
-		_, err := AddSourceAPIKey(ctx, source.SourceID, source.OrgID, key)
-		require.NoError(t, err)
+		require.NoError(t, InsertSourceAPIKey(ctx, source.SourceID, source.OrgID, key))
 		ids = append(ids, key.KeyID)
 	}
 	return ids
@@ -524,7 +619,10 @@ func TestGetSourceAPIKeysTieBreak(t *testing.T) {
 	assert.Equal(t, ids, got)
 }
 
-func TestAddSourceAPIKey(t *testing.T) {
+// The key rules (at most two keys, never fewer than one, the lock order) are the service's, tested there and,
+// under real concurrency, in test/integration. These tests cover the statements.
+
+func TestInsertSourceAPIKey(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
 	source := newSource(testOrgID, "Mobile App")
@@ -532,96 +630,57 @@ func TestAddSourceAPIKey(t *testing.T) {
 	require.NoError(t, AddSource(ctx, source, first, nil))
 	key, value := newKey(t)
 
-	got, err := AddSourceAPIKey(ctx, source.SourceID, testOrgID, key)
-	require.NoError(t, err)
-	assert.Equal(t, []string{key.KeyID, first.KeyID}, got, "the new key first, then the one before")
+	require.NoError(t, InsertSourceAPIKey(ctx, source.SourceID, testOrgID, key))
 
 	var storedHash string
 	require.NoError(t, db.QueryRow("SELECT key_hash FROM source_api_keys WHERE key_id = ?", key.KeyID).
 		Scan(&storedHash))
 	assert.Equal(t, apikey.Hash(value), storedHash, "the hash of the new key is stored")
-
 	stored, err := GetSource(ctx, source.SourceID, testOrgID)
 	require.NoError(t, err)
 	assert.Equal(t, source, *stored, "the source, updated_at included, is not changed")
 }
 
-func TestAddSourceAPIKeyLimit(t *testing.T) {
-	db := newTestDB(t)
+func TestLockSourceAndItsAPIKeys(t *testing.T) {
+	newTestDB(t)
 	ctx := context.Background()
 	source := newSource(testOrgID, "Mobile App")
 	ids := sourceWithKeys(t, source, keyAt(t, source.CreatedAt), keyAt(t, source.CreatedAt.Add(time.Minute)))
-	third, _ := newKey(t)
 
-	got, err := AddSourceAPIKey(ctx, source.SourceID, testOrgID, third)
-	assert.ErrorIs(t, err, ErrKeyLimit)
-	assert.Nil(t, got)
+	err := InTransaction(ctx, errors2.SourceAPIKey, "lock", func(ctx context.Context) error {
+		found, err := LockSource(ctx, source.SourceID, testOrgID)
+		require.NoError(t, err)
+		assert.True(t, found)
+		keys, err := LockSourceAPIKeys(ctx, source.SourceID, testOrgID)
+		require.NoError(t, err)
+		assert.Equal(t, []string{ids[1], ids[0]}, keys, "the latest first")
 
-	stored, err := GetSourceAPIKeys(ctx, source.SourceID, testOrgID)
+		found, err = LockSource(ctx, source.SourceID, "org-2")
+		require.NoError(t, err)
+		assert.False(t, found, "another organization's source")
+		keys, err = LockSourceAPIKeys(ctx, source.SourceID, "org-2")
+		require.NoError(t, err)
+		assert.Empty(t, keys, "another organization reads no keys")
+		return nil
+	})
 	require.NoError(t, err)
-	assert.ElementsMatch(t, ids, stored, "the two keys stay, the third is not stored")
-	assert.Equal(t, 2, count(t, db, "source_api_keys"))
 }
 
-func TestAddSourceAPIKeyNotFound(t *testing.T) {
-	db := newTestDB(t)
+func TestGetSourceOfAPIKey(t *testing.T) {
+	newTestDB(t)
 	ctx := context.Background()
 	source := newSource(testOrgID, "Mobile App")
-	addSourceWithKey(t, source)
+	keyID := addSourceWithKey(t, source)
 
-	for name, args := range map[string][2]string{
-		"unknown source":                {uuid.New().String(), testOrgID},
-		"another organization's source": {source.SourceID, "org-2"},
+	for name, tc := range map[string]struct{ keyID, orgID, want string }{
+		"its key":                    {keyID, testOrgID, source.SourceID},
+		"an unknown key":             {uuid.New().String(), testOrgID, ""},
+		"another organization's key": {keyID, "org-2", ""},
 	} {
-		key, _ := newKey(t)
-		got, err := AddSourceAPIKey(ctx, args[0], args[1], key)
+		got, err := GetSourceOfAPIKey(ctx, tc.keyID, tc.orgID)
 		require.NoError(t, err, name)
-		assert.Nil(t, got, name)
+		assert.Equal(t, tc.want, got, name)
 	}
-	assert.Equal(t, 1, count(t, db, "source_api_keys"), "no key is stored")
-}
-
-// TestAddSourceAPIKeyRace runs many rotations of a source with one key at once. The lock on the source makes them
-// count one after another, so exactly one is stored and the others find the limit reached.
-func TestAddSourceAPIKeyRace(t *testing.T) {
-	db := newTestDB(t)
-	ctx := context.Background()
-	source := newSource(testOrgID, "Mobile App")
-	addSourceWithKey(t, source)
-
-	const calls = 10
-	keys := make([]KeyRecord, 0, calls)
-	for range calls {
-		key, _ := newKey(t)
-		keys = append(keys, key)
-	}
-	var wg sync.WaitGroup
-	errs := make(chan error, calls)
-	for _, key := range keys {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := AddSourceAPIKey(ctx, source.SourceID, testOrgID, key)
-			errs <- err
-		}()
-	}
-	wg.Wait()
-	close(errs)
-
-	stored, limited := 0, 0
-	for err := range errs {
-		switch {
-		case err == nil:
-			stored++
-		case errors.Is(err, ErrKeyLimit):
-			limited++
-		default:
-			t.Errorf("unexpected error: %v", err)
-		}
-	}
-	assert.Equal(t, 1, stored, "exactly one rotation succeeds")
-	assert.Equal(t, calls-1, limited, "every other one finds the limit reached")
-	assert.Equal(t, 2, count(t, db, "source_api_keys"), "the source ends with two keys")
 }
 
 func TestDeleteSourceAPIKey(t *testing.T) {
@@ -630,71 +689,15 @@ func TestDeleteSourceAPIKey(t *testing.T) {
 	source := newSource(testOrgID, "Mobile App")
 	ids := sourceWithKeys(t, source, keyAt(t, source.CreatedAt), keyAt(t, source.CreatedAt.Add(time.Minute)))
 
+	require.NoError(t, DeleteSourceAPIKey(ctx, ids[1], "org-2"))
 	require.NoError(t, DeleteSourceAPIKey(ctx, ids[1], testOrgID))
 
 	stored, err := GetSourceAPIKeys(ctx, source.SourceID, testOrgID)
 	require.NoError(t, err)
-	assert.Equal(t, []string{ids[0]}, stored, "the other key stays")
-
+	assert.Equal(t, []string{ids[0]}, stored, "only the organization's own key is deleted; the other stays")
 	got, err := GetSource(ctx, source.SourceID, testOrgID)
 	require.NoError(t, err)
 	assert.Equal(t, source, *got, "the source, updated_at included, is not changed")
-}
-
-func TestDeleteSourceAPIKeyLastKey(t *testing.T) {
-	db := newTestDB(t)
-	source := newSource(testOrgID, "Mobile App")
-	keyID := addSourceWithKey(t, source)
-
-	assert.ErrorIs(t, DeleteSourceAPIKey(context.Background(), keyID, testOrgID), ErrLastKey)
-	assert.Equal(t, 1, count(t, db, "source_api_keys"), "the only key is not deleted")
-}
-
-func TestDeleteSourceAPIKeyNotFound(t *testing.T) {
-	db := newTestDB(t)
-	ctx := context.Background()
-	source := newSource(testOrgID, "Mobile App")
-	ids := sourceWithKeys(t, source, keyAt(t, source.CreatedAt), keyAt(t, source.CreatedAt.Add(time.Minute)))
-
-	assert.ErrorIs(t, DeleteSourceAPIKey(ctx, uuid.New().String(), testOrgID), ErrKeyNotFound, "an unknown key")
-	assert.ErrorIs(t, DeleteSourceAPIKey(ctx, ids[0], "org-2"), ErrKeyNotFound, "another organization's key")
-	assert.Equal(t, 2, count(t, db, "source_api_keys"), "nothing is deleted")
-}
-
-// TestDeleteSourceAPIKeyRace deletes both keys of a source at once. The locks make the deletes count one after
-// another, so exactly one key is deleted and the other delete finds it is the last key.
-func TestDeleteSourceAPIKeyRace(t *testing.T) {
-	db := newTestDB(t)
-	ctx := context.Background()
-	source := newSource(testOrgID, "Mobile App")
-	ids := sourceWithKeys(t, source, keyAt(t, source.CreatedAt), keyAt(t, source.CreatedAt.Add(time.Minute)))
-
-	var wg sync.WaitGroup
-	errs := make(chan error, len(ids))
-	for _, keyID := range ids {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errs <- DeleteSourceAPIKey(ctx, keyID, testOrgID)
-		}()
-	}
-	wg.Wait()
-	close(errs)
-
-	deleted, last := 0, 0
-	for err := range errs {
-		switch {
-		case err == nil:
-			deleted++
-		case errors.Is(err, ErrLastKey):
-			last++
-		default:
-			t.Errorf("unexpected error: %v", err)
-		}
-	}
-	assert.Equal(t, 1, deleted, "exactly one delete succeeds")
-	assert.Equal(t, 1, last, "the other finds the last key")
-	assert.Equal(t, 1, count(t, db, "source_api_keys"), "the source keeps one key")
 }
 
 // sourceUpdatedAt reads the updated_at of a source as stored.
@@ -756,6 +759,31 @@ func TestPatchSourcePermissions(t *testing.T) {
 	assert.Equal(t, updatedAt, sourceUpdatedAt(t, source.SourceID))
 }
 
+// TestSourcePermissionsInBatches writes and removes one permission more than a statement holds, so both run in two
+// statements.
+func TestSourcePermissionsInBatches(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	source := newSource(testOrgID, "Mobile App")
+	addSourceWithKey(t, source)
+	grants := make([]PermissionRecord, permissionBatchSize+1)
+	attributes := make([]string, len(grants))
+	for i := range grants {
+		attributes[i] = fmt.Sprintf("traits.a%03d", i)
+		addAttribute(t, db, fmt.Sprintf("a-%03d", i), attributes[i])
+		grants[i] = PermissionRecord{Attribute: attributes[i], AttributeID: fmt.Sprintf("a-%03d", i), Read: true}
+	}
+	updatedAt := source.UpdatedAt.Add(time.Hour)
+
+	stored, err := ReplaceSourcePermissions(ctx, source.SourceID, testOrgID, grants, updatedAt)
+	require.NoError(t, err)
+	assert.Len(t, stored, len(grants), "every batch is stored")
+
+	stored, err = PatchSourcePermissions(ctx, source.SourceID, testOrgID, nil, attributes, updatedAt)
+	require.NoError(t, err)
+	assert.Empty(t, stored, "every batch is removed")
+}
+
 func TestSourcePermissionsNotFound(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
@@ -805,7 +833,7 @@ func TestReplaceSourcePermissionsRollsBack(t *testing.T) {
 	_, err := ReplaceSourcePermissions(context.Background(), source.SourceID, testOrgID, []PermissionRecord{
 		{Attribute: "traits.gone", AttributeID: "a-gone", Read: true},
 	}, source.UpdatedAt.Add(time.Hour))
-	require.Error(t, err)
+	requireServerError(t, err, errors2.SourcePermissions.Code)
 
 	stored, err := GetSourcePermissions(context.Background(), source.SourceID, testOrgID)
 	require.NoError(t, err)

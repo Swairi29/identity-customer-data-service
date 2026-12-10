@@ -132,13 +132,13 @@ func AllQueries() map[string]model.DBQuery {
 		"GetSourceAPIKeys":        GetSourceAPIKeys,
 		"DeleteSourceAPIKey":      DeleteSourceAPIKey,
 		"DeleteSourcePermissions": DeleteSourcePermissions,
-		"InsertSourcePermission":  InsertSourcePermission,
-		"DeleteSourcePermission":  DeleteSourcePermission,
 		"TouchSource":             TouchSource,
 		"GetSourceOfAPIKey":       GetSourceOfAPIKey,
 		"LockSourceAPIKeys":       LockSourceAPIKeys,
 
 		// Templates the stores complete at runtime.
+		"InsertSourcePermissions":                   InsertSourcePermissions,
+		"DeleteSourcePermissionsOn":                 DeleteSourcePermissionsOn,
 		"InsertIdentityClaimsForProfileSchema":      InsertIdentityClaimsForProfileSchema,
 		"UpsertIdentityClaimsForProfileSchema":      UpsertIdentityClaimsForProfileSchema,
 		"InsertProfileSchemaAttributesForScope":     InsertProfileSchemaAttributesForScope,

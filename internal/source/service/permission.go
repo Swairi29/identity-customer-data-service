@@ -62,6 +62,7 @@ const (
 func resolvePermissions(ctx context.Context, orgID string, permissions []model.SourcePermission,
 	mode listMode) (permissionChanges, error) {
 	var changes permissionChanges
+	schema := &orgSchema{orgID: orgID}
 	seen := make(map[string]bool, len(permissions))
 	for _, p := range permissions {
 		if utf8.RuneCountInString(p.Attribute) > model.AttributeMaxLength || !attributePath.MatchString(p.Attribute) {
@@ -84,7 +85,7 @@ func resolvePermissions(ctx context.Context, orgID string, permissions []model.S
 		}
 
 		scope, name, app := splitAttributePath(p.Attribute)
-		attribute, err := findSchemaAttribute(ctx, orgID, scope, name, app)
+		attribute, err := schema.find(ctx, name, app)
 		if err != nil {
 			return permissionChanges{}, err
 		}
@@ -119,35 +120,39 @@ func splitAttributePath(path string) (scope, name, app string) {
 	return parts[0], path, ""
 }
 
-// findSchemaAttribute returns the attribute of the organization's profile schema with this name and, for
-// application data, this application, or nil when there is none. The name alone is not enough: two applications
-// can each have an attribute named theme.
-func findSchemaAttribute(ctx context.Context, orgID, scope, name,
-	app string) (*schemaModel.ProfileSchemaAttribute, error) {
-	filters := []string{"attribute_name eq " + name}
-	if app != "" {
-		filters = append(filters, "application_identifier eq "+app)
-	}
-	found, err := schemaService.GetProfileSchemaService().GetProfileSchemaAttributesByScopeAndFilter(ctx, orgID,
-		scope, filters)
-	if err != nil {
-		return nil, err
-	}
+// schemaKey finds an attribute of the profile schema: its name and, for application data, its application. The
+// name alone is not enough: two applications can each have an attribute named theme.
+type schemaKey struct {
+	name, app string
+}
 
-	// The schema service returns application data grouped by application, and the other scopes as a list.
-	var attributes []schemaModel.ProfileSchemaAttribute
-	switch found := found.(type) {
-	case []schemaModel.ProfileSchemaAttribute:
-		attributes = found
-	case map[string][]schemaModel.ProfileSchemaAttribute:
-		attributes = found[app]
-	}
-	for _, attribute := range attributes {
-		if attribute.AttributeName == name && attribute.ApplicationIdentifier == app {
-			return &attribute, nil
+// orgSchema is the profile schema an organization sees (its own, inherited and shared attributes), read once per
+// request on the first entry that needs it, so a list of N entries costs the reads of one schema, not of N.
+type orgSchema struct {
+	orgID      string
+	attributes map[schemaKey]schemaModel.ProfileSchemaAttribute
+}
+
+// find returns the attribute with this name and application, or nil when the organization's schema has none.
+func (s *orgSchema) find(ctx context.Context, name, app string) (*schemaModel.ProfileSchemaAttribute, error) {
+	if s.attributes == nil {
+		attributes, err := schemaService.GetEffectiveProfileSchemaAttributes(ctx, s.orgID)
+		if err != nil {
+			return nil, err
+		}
+		s.attributes = make(map[schemaKey]schemaModel.ProfileSchemaAttribute, len(attributes))
+		for _, attribute := range attributes {
+			key := schemaKey{name: attribute.AttributeName, app: attribute.ApplicationIdentifier}
+			if _, seen := s.attributes[key]; !seen { // the organization's own attribute comes first
+				s.attributes[key] = attribute
+			}
 		}
 	}
-	return nil, nil
+	attribute, ok := s.attributes[schemaKey{name: name, app: app}]
+	if !ok {
+		return nil, nil
+	}
+	return &attribute, nil
 }
 
 // checkGrant applies the contract's read and write rules to an entry that grants something. A writeOnly attribute

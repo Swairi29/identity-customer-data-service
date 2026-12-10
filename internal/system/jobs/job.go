@@ -35,6 +35,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	dbModel "github.com/wso2/identity-customer-data-service/internal/system/database/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/provider"
 	"github.com/wso2/identity-customer-data-service/internal/system/database/rows"
@@ -334,16 +335,8 @@ func saveRun(ctx context.Context, job Job, now time.Time) error {
 	if !job.LeaseUntil.IsZero() {
 		leaseUntil = job.LeaseUntil
 	}
-	return exec(ctx, scripts.UpdateBackgroundJobRun, nullable(job.LeaseOwner), leaseUntil,
-		nullable(job.Progress), job.RunGeneration, now, job.JobID)
-}
-
-// nullable stores an empty value as NULL, which Oracle does for an empty string anyway.
-func nullable(value string) interface{} {
-	if value == "" {
-		return nil
-	}
-	return value
+	return exec(ctx, scripts.UpdateBackgroundJobRun, database.NullIfEmpty(job.LeaseOwner), leaseUntil,
+		database.NullIfEmpty(job.Progress), job.RunGeneration, now, job.JobID)
 }
 
 func one(ctx context.Context, statement dbModel.DBQuery, args ...interface{}) (*Job, error) {

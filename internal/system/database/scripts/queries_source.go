@@ -81,14 +81,8 @@ var DeleteSourceAPIKey = newQuery("CDS-SRC-11", `DELETE FROM source_api_keys WHE
 var DeleteSourcePermissions = newQuery("CDS-SRC-12",
 	`DELETE FROM source_attribute_permissions WHERE source_id = $1`)
 
-// InsertSourcePermission stores what a source may do with one attribute.
-var InsertSourcePermission = newQuery("CDS-SRC-13",
-	`INSERT INTO source_attribute_permissions (source_id, attribute, attribute_id, org_id, can_read, can_write)
-	VALUES ($1, $2, $3, $4, $5, $6)`)
-
-// DeleteSourcePermission deletes the permission of a source on one attribute.
-var DeleteSourcePermission = newQuery("CDS-SRC-14",
-	`DELETE FROM source_attribute_permissions WHERE source_id = $1 AND attribute = $2`)
+// CDS-SRC-13 (InsertSourcePermission) and CDS-SRC-14 (DeleteSourcePermission) are retired: they wrote one
+// permission per statement. InsertSourcePermissions and DeleteSourcePermissionsOn write a batch.
 
 // TouchSource sets the updated_at of a source of an organization, for a change of its permissions.
 var TouchSource = newQuery("CDS-SRC-15", `UPDATE sources SET updated_at = $1 WHERE source_id = $2 AND org_id = $3`)
@@ -98,13 +92,24 @@ var TouchSource = newQuery("CDS-SRC-15", `UPDATE sources SET updated_at = $1 WHE
 var GetSourceOfAPIKey = newQuery("CDS-SRC-16",
 	`SELECT source_id FROM source_api_keys WHERE key_id = $1 AND org_id = $2`)
 
-// LockSourceAPIKeys returns the key IDs of a source of an organization and locks their rows until the transaction
-// ends. A key delete runs it after it locks the source, to count the keys. It is a locking read so that it sees
-// the latest keys: on MySQL a plain read would return the view of the transaction's first plain read
-// (GetSourceOfAPIKey), and could miss a key deleted in the meantime. The inbuilt database takes its write lock
-// when the transaction begins, so it needs no row lock. SQL Server takes the lock with a table hint, in
+// LockSourceAPIKeys returns the key IDs of a source of an organization, the latest first, and locks their rows
+// until the transaction ends. A key change runs it after it locks the source, to count the keys. It is a locking
+// read so that it sees the latest keys: on MySQL a plain read would return the view of the transaction's first
+// plain read (GetSourceOfAPIKey), and could miss a key deleted in the meantime. The inbuilt database takes its
+// write lock when the transaction begins, so it needs no row lock. SQL Server takes the lock with a table hint, in
 // queries_mssql.go.
 var LockSourceAPIKeys = newQuery("CDS-SRC-17",
-	`SELECT key_id FROM source_api_keys WHERE source_id = $1 AND org_id = $2
+	`SELECT key_id FROM source_api_keys WHERE source_id = $1 AND org_id = $2 ORDER BY created_at DESC, key_id
 	FOR UPDATE`,
-	`SELECT key_id FROM source_api_keys WHERE source_id = $1 AND org_id = $2`)
+	`SELECT key_id FROM source_api_keys WHERE source_id = $1 AND org_id = $2 ORDER BY created_at DESC, key_id`)
+
+// InsertSourcePermissions stores what a source may do with some attributes. The %s is the VALUES list, six
+// parameters a row: source_id, attribute, attribute_id, org_id, can_read, can_write.
+var InsertSourcePermissions = newQuery("CDS-SRC-18",
+	`INSERT INTO source_attribute_permissions (source_id, attribute, attribute_id, org_id, can_read, can_write)
+	VALUES %s`)
+
+// DeleteSourcePermissionsOn deletes the permissions of a source on some attributes. $1 is the source; the %s is
+// the IN list of attributes, from $2.
+var DeleteSourcePermissionsOn = newQuery("CDS-SRC-19",
+	`DELETE FROM source_attribute_permissions WHERE source_id = $1 AND attribute IN (%s)`)

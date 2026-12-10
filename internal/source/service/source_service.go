@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -217,15 +218,31 @@ func (s *SourceService) CreateSourceAPIKey(ctx context.Context, org orgModel.Ref
 	if err != nil {
 		return nil, err
 	}
-	keyIDs, err := store.AddSourceAPIKey(ctx, sourceID, org.ID, key)
-	if err != nil {
-		if errors.Is(err, store.ErrKeyLimit) {
-			return nil, errors2.NewClientError(errors2.SourceAPIKeyLimitReached, http.StatusConflict)
+	// The lock on the source makes parallel rotations count one after another, so a source never gets a third key.
+	var keyIDs []string
+	err = store.InTransaction(ctx, errors2.SourceAPIKey, "add an API key", func(ctx context.Context) error {
+		found, err := store.LockSource(ctx, sourceID, org.ID)
+		if err != nil {
+			return err
 		}
+		if !found {
+			return sourceNotFound(org, sourceID)
+		}
+		existing, err := store.LockSourceAPIKeys(ctx, sourceID, org.ID)
+		if err != nil {
+			return err
+		}
+		if len(existing) >= model.MaxAPIKeys {
+			return errors2.NewClientError(errors2.SourceAPIKeyLimitReached, http.StatusConflict)
+		}
+		if err := store.InsertSourceAPIKey(ctx, sourceID, org.ID, key); err != nil {
+			return err
+		}
+		keyIDs = append([]string{key.KeyID}, existing...)
+		return nil
+	})
+	if err != nil {
 		return nil, err
-	}
-	if keyIDs == nil {
-		return nil, sourceNotFound(org, sourceID)
 	}
 	return &model.SourceAPIKeyList{APIKeys: keyEntries(keyIDs, keyValue)}, nil
 }
@@ -251,18 +268,44 @@ func (s *SourceService) DeleteSourceAPIKey(ctx context.Context, org orgModel.Ref
 	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
 		return err
 	}
-	err := store.DeleteSourceAPIKey(ctx, keyID, org.ID)
-	switch {
-	case errors.Is(err, store.ErrKeyNotFound):
-		return errors2.NewClientError(errors2.ErrorMessage{
-			Code:        errors2.SourceAPIKeyNotFound.Code,
-			Message:     errors2.SourceAPIKeyNotFound.Message,
-			Description: fmt.Sprintf("No API key with ID '%s' exists in organization '%s'.", keyID, org.Handle),
-		}, http.StatusNotFound)
-	case errors.Is(err, store.ErrLastKey):
-		return errors2.NewClientError(errors2.SourceLastAPIKey, http.StatusConflict)
-	}
-	return err
+	// The source is locked before its keys, as a source delete locks them, so the two wait for each other instead
+	// of deadlocking; and two deletes of the keys of one source cannot both pass the count.
+	return store.InTransaction(ctx, errors2.SourceAPIKey, "delete an API key", func(ctx context.Context) error {
+		sourceID, err := store.GetSourceOfAPIKey(ctx, keyID, org.ID)
+		if err != nil {
+			return err
+		}
+		if sourceID == "" {
+			return keyNotFound(org, keyID)
+		}
+		found, err := store.LockSource(ctx, sourceID, org.ID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return keyNotFound(org, keyID) // the source, and its keys with it, was deleted after the first read
+		}
+		keys, err := store.LockSourceAPIKeys(ctx, sourceID, org.ID)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(keys, keyID) {
+			return keyNotFound(org, keyID) // another delete removed the key after the first read
+		}
+		if len(keys) == 1 {
+			return errors2.NewClientError(errors2.SourceLastAPIKey, http.StatusConflict)
+		}
+		return store.DeleteSourceAPIKey(ctx, keyID, org.ID)
+	})
+}
+
+// keyNotFound is the 404 of an API key the organization does not have.
+func keyNotFound(org orgModel.Ref, keyID string) error {
+	return errors2.NewClientError(errors2.ErrorMessage{
+		Code:        errors2.SourceAPIKeyNotFound.Code,
+		Message:     errors2.SourceAPIKeyNotFound.Message,
+		Description: fmt.Sprintf("No API key with ID '%s' exists in organization '%s'.", keyID, org.Handle),
+	}, http.StatusNotFound)
 }
 
 // GetSourcePermissions returns the permissions of a source of the organization, sorted by attribute. A child

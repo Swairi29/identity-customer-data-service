@@ -22,9 +22,12 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
+	profileStore "github.com/wso2/identity-customer-data-service/internal/profile/store"
 	"github.com/wso2/identity-customer-data-service/internal/source/model"
 	"github.com/wso2/identity-customer-data-service/internal/system/database"
 	dbmodel "github.com/wso2/identity-customer-data-service/internal/system/database/model"
@@ -38,12 +41,6 @@ import (
 var (
 	// ErrNameTaken is returned when the organization already has a source with the name.
 	ErrNameTaken = errors.New("the organization already has a source with this name")
-	// ErrKeyLimit is returned when the source already has model.MaxAPIKeys API keys.
-	ErrKeyLimit = errors.New("the source already has the most API keys it can have")
-	// ErrLastKey is returned when the API key to delete is the only key of its source.
-	ErrLastKey = errors.New("the API key is the only key of its source")
-	// ErrKeyNotFound is returned when the organization has no API key with the ID.
-	ErrKeyNotFound = errors.New("the organization has no API key with this ID")
 )
 
 // KeyRecord is an API key as CDS stores it. It holds the hash of the key, never the key itself.
@@ -88,36 +85,32 @@ func query(ctx context.Context, message errors2.ErrorMessage, description string
 	return results, nil
 }
 
-// inTx runs the statements of fn in one transaction: all of them are kept, or none.
-func inTx(ctx context.Context, message errors2.ErrorMessage, description string,
-	fn func(tx *dbmodel.Tx) error) error {
-	dbClient, err := provider.NewDBProvider().GetDBClient()
+// InTransaction runs work in one transaction, through the shared profileStore.RunInTransaction: all its
+// statements are kept, or none, and a panic rolls back too. Every store call that work makes with the context it
+// is given joins the transaction, so the service can hold a lock and apply its rules before it writes. An error
+// of work is returned as it is; an error of the transaction itself (begin or commit) becomes a server error.
+func InTransaction(ctx context.Context, message errors2.ErrorMessage, description string,
+	work func(ctx context.Context) error) error {
+	var workErr error
+	err := profileStore.RunInTransaction(ctx, func(txCtx context.Context) error {
+		workErr = work(txCtx)
+		return workErr
+	})
+	if workErr != nil {
+		return workErr
+	}
 	if err != nil {
-		return serverError(message, "Failed to get a database client for sources.", err)
-	}
-	defer func() { _ = dbClient.Close() }()
-
-	tx, err := dbClient.BeginTxContext(ctx)
-	if err != nil {
-		return serverError(message, "Failed to start a transaction to "+description+".", err)
-	}
-	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return serverError(message, "Failed to commit the transaction to "+description+".", err)
+		return serverError(message, "Failed to run the transaction to "+description+".", err)
 	}
 	return nil
 }
 
-// nullable stores an empty string as SQL NULL, so a missing value is the same on every database. Oracle stores
-// an empty string as NULL anyway.
-func nullable(s string) interface{} {
-	if s == "" {
-		return nil
-	}
-	return s
+// inTx runs the statements of fn in one transaction, as InTransaction does, giving fn the transaction itself.
+func inTx(ctx context.Context, message errors2.ErrorMessage, description string,
+	fn func(tx *dbmodel.Tx) error) error {
+	return InTransaction(ctx, message, description, func(txCtx context.Context) error {
+		return fn(dbmodel.TxFromContext(txCtx))
+	})
 }
 
 // AddSource stores a source, its first API key and its permissions in one transaction: if any of them fails,
@@ -125,7 +118,7 @@ func nullable(s string) interface{} {
 func AddSource(ctx context.Context, source model.SourceRecord, key KeyRecord, grants []PermissionRecord) error {
 	return inTx(ctx, errors2.AddSource, "add a source", func(tx *dbmodel.Tx) error {
 		if _, err := tx.ExecContext(ctx, scripts.InsertSource, source.SourceID, source.OrgID, source.Name,
-			string(source.Type), source.Description, nullable(source.IconURL), source.CreatedAt,
+			string(source.Type), source.Description, database.NullIfEmpty(source.IconURL), source.CreatedAt,
 			source.UpdatedAt); err != nil {
 			// The source_id is a new random UUID, so the only unique value the insert can repeat is the name.
 			if database.IsUniqueViolation(err) {
@@ -190,7 +183,7 @@ func UpdateSource(ctx context.Context, sourceID, orgID string, permissions *[]Pe
 		source := sourceRecordOf(results[0])
 		change(source)
 		if _, err := tx.ExecContext(ctx, scripts.UpdateSource, source.Name, source.Description,
-			nullable(source.IconURL), source.UpdatedAt, sourceID, orgID); err != nil {
+			database.NullIfEmpty(source.IconURL), source.UpdatedAt, sourceID, orgID); err != nil {
 			// source_id is not changed, so the only unique value the update can repeat is the name.
 			if database.IsUniqueViolation(err) {
 				return ErrNameTaken
@@ -290,16 +283,14 @@ func ReplaceSourcePermissions(ctx context.Context, sourceID, orgID string, grant
 func PatchSourcePermissions(ctx context.Context, sourceID, orgID string, grants []PermissionRecord, removes []string,
 	updatedAt time.Time) ([]model.SourcePermission, error) {
 	return changePermissions(ctx, sourceID, orgID, updatedAt, func(tx *dbmodel.Tx) error {
-		// A grant is a delete and an insert, which works the same on every database. The lock on the source
-		// keeps another change from coming in between.
+		// A grant replaces a stored permission by a delete and an insert, which works the same on every
+		// database. The lock on the source keeps another change from coming in between.
 		attributes := slices.Clone(removes)
 		for _, grant := range grants {
 			attributes = append(attributes, grant.Attribute)
 		}
-		for _, attribute := range attributes {
-			if _, err := tx.ExecContext(ctx, scripts.DeleteSourcePermission, sourceID, attribute); err != nil {
-				return serverError(errors2.SourcePermissions, "Failed to delete a permission of the source.", err)
-			}
+		if err := deletePermissionsOn(ctx, tx, sourceID, attributes); err != nil {
+			return err
 		}
 		return insertPermissions(ctx, tx, sourceID, orgID, grants)
 	})
@@ -341,13 +332,43 @@ func changePermissions(ctx context.Context, sourceID, orgID string, updatedAt ti
 	return stored, nil
 }
 
-// insertPermissions stores the grants of a source inside a transaction. A schema attribute deleted after it was
-// checked fails its foreign key here, and the whole transaction is rolled back.
+// permissionBatchSize is the most permissions one statement writes or deletes. It keeps an IN list under
+// Oracle's 1000 expressions and a statement under SQL Server's 2100 parameters.
+const permissionBatchSize = 500
+
+// insertPermissions stores the grants of a source inside a transaction, a batch per statement. A schema attribute
+// deleted after it was checked fails its foreign key here, and the whole transaction is rolled back.
 func insertPermissions(ctx context.Context, tx *dbmodel.Tx, sourceID, orgID string, grants []PermissionRecord) error {
-	for _, grant := range grants {
-		if _, err := tx.ExecContext(ctx, scripts.InsertSourcePermission, sourceID, grant.Attribute,
-			grant.AttributeID, orgID, grant.Read, grant.Write); err != nil {
-			return serverError(errors2.SourcePermissions, "Failed to store a permission of the source.", err)
+	batchSize := min(permissionBatchSize, database.MaxRowsPerStatement(tx.DBType(), 6))
+	for batch := range slices.Chunk(grants, batchSize) {
+		values := make([]string, len(batch))
+		args := make([]interface{}, 0, 6*len(batch))
+		for i, grant := range batch {
+			values[i] = fmt.Sprintf("($%d, $%d, $%d, $%d, $%d, $%d)", 6*i+1, 6*i+2, 6*i+3, 6*i+4, 6*i+5, 6*i+6)
+			args = append(args, sourceID, grant.Attribute, grant.AttributeID, orgID, grant.Read, grant.Write)
+		}
+		query := scripts.InsertSourcePermissions.Format(strings.Join(values, ", "))
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			return serverError(errors2.SourcePermissions, "Failed to store the permissions of the source.", err)
+		}
+	}
+	return nil
+}
+
+// deletePermissionsOn deletes the permissions of a source on the attributes inside a transaction, a batch per
+// statement. An attribute the source has no permission on is skipped.
+func deletePermissionsOn(ctx context.Context, tx *dbmodel.Tx, sourceID string, attributes []string) error {
+	for batch := range slices.Chunk(attributes, permissionBatchSize) {
+		placeholders := make([]string, len(batch))
+		args := make([]interface{}, 0, 1+len(batch))
+		args = append(args, sourceID)
+		for i, attribute := range batch {
+			placeholders[i] = fmt.Sprintf("$%d", i+2)
+			args = append(args, attribute)
+		}
+		query := scripts.DeleteSourcePermissionsOn.Format(strings.Join(placeholders, ", "))
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			return serverError(errors2.SourcePermissions, "Failed to delete the permissions of the source.", err)
 		}
 	}
 	return nil
@@ -373,86 +394,55 @@ func keyIDsOf(results []map[string]interface{}) []string {
 	return keyIDs
 }
 
-// AddSourceAPIKey stores a new API key of a source of the organization in one transaction, and returns the key IDs
-// of the source, the new key first. It locks the source's row before it counts the keys, so two calls for the same
-// source wait for each other and cannot both pass the count. It returns nil when the organization has no source
-// with this ID, and ErrKeyLimit when the source already has model.MaxAPIKeys keys; in both cases nothing is
-// stored. The source itself, updated_at included, is not changed.
-func AddSourceAPIKey(ctx context.Context, sourceID, orgID string, key KeyRecord) ([]string, error) {
-	var keyIDs []string
-	err := inTx(ctx, errors2.SourceAPIKey, "add an API key", func(tx *dbmodel.Tx) error {
-		txCtx := dbmodel.ContextWithTx(ctx, tx)
-		locked, err := query(txCtx, errors2.SourceAPIKey, "Failed to lock the source.", scripts.LockSource,
-			sourceID, orgID)
-		if err != nil {
-			return err
-		}
-		if len(locked) == 0 {
-			return nil
-		}
-		existing, err := query(txCtx, errors2.SourceAPIKey, "Failed to list the API keys of the source.",
-			scripts.GetSourceAPIKeys, sourceID, orgID)
-		if err != nil {
-			return err
-		}
-		if len(existing) >= model.MaxAPIKeys {
-			return ErrKeyLimit
-		}
-		if _, err := tx.ExecContext(ctx, scripts.InsertSourceAPIKey, key.KeyID, sourceID, orgID, key.Hash,
-			key.CreatedAt); err != nil {
-			return serverError(errors2.SourceAPIKey, "Failed to store the API key of the source.", err)
-		}
-		keyIDs = append([]string{key.KeyID}, keyIDsOf(existing)...)
-		return nil
-	})
+// The API key statements below are single steps. The service runs them in one InTransaction and applies the
+// key rules between them: it locks the source first, then reads its keys with a lock, so two changes of the keys
+// of one source wait for each other, and a key change and a source delete (the source row, then the keys by
+// cascade) take their locks in the same order and never deadlock.
+
+// LockSource locks the row of a source of the organization until the transaction in ctx ends. It returns false,
+// and locks nothing, when the organization has no source with this ID.
+func LockSource(ctx context.Context, sourceID, orgID string) (bool, error) {
+	locked, err := query(ctx, errors2.SourceAPIKey, "Failed to lock the source.", scripts.LockSource, sourceID,
+		orgID)
+	if err != nil {
+		return false, err
+	}
+	return len(locked) > 0, nil
+}
+
+// GetSourceOfAPIKey returns the source of an API key of the organization, without a lock, or "" when the
+// organization has no key with this ID. A key delete reads it to know which source to lock.
+func GetSourceOfAPIKey(ctx context.Context, keyID, orgID string) (string, error) {
+	found, err := query(ctx, errors2.SourceAPIKey, "Failed to find the source of the API key.",
+		scripts.GetSourceOfAPIKey, keyID, orgID)
+	if err != nil || len(found) == 0 {
+		return "", err
+	}
+	return rows.String(found[0], "source_id"), nil
+}
+
+// LockSourceAPIKeys returns the key IDs of a source of the organization, the latest first, and locks their rows
+// until the transaction in ctx ends. It is a locking read so that it sees the latest keys, even on MySQL after a
+// plain read in the same transaction.
+func LockSourceAPIKeys(ctx context.Context, sourceID, orgID string) ([]string, error) {
+	results, err := query(ctx, errors2.SourceAPIKey, "Failed to lock the API keys of the source.",
+		scripts.LockSourceAPIKeys, sourceID, orgID)
 	if err != nil {
 		return nil, err
 	}
-	return keyIDs, nil
+	return keyIDsOf(results), nil
 }
 
-// DeleteSourceAPIKey deletes an API key of the organization in one transaction. It locks the key's source before
-// the keys, the order a source delete takes them in (the source row, then the keys by cascade), so the two wait
-// for each other instead of deadlocking. Two deletes of the keys of one source also wait for each other at the
-// source, so they cannot both pass the count. It returns ErrKeyNotFound when the organization has no such key, or
-// when the key or its source is deleted before the lock is held, and ErrLastKey when it is the only key of its
-// source; in both cases nothing is deleted.
+// InsertSourceAPIKey stores an API key of a source: its hash, never the key itself.
+func InsertSourceAPIKey(ctx context.Context, sourceID, orgID string, key KeyRecord) error {
+	_, err := query(ctx, errors2.SourceAPIKey, "Failed to store the API key of the source.",
+		scripts.InsertSourceAPIKey, key.KeyID, sourceID, orgID, key.Hash, key.CreatedAt)
+	return err
+}
+
+// DeleteSourceAPIKey deletes an API key of the organization.
 func DeleteSourceAPIKey(ctx context.Context, keyID, orgID string) error {
-	return inTx(ctx, errors2.SourceAPIKey, "delete an API key", func(tx *dbmodel.Tx) error {
-		txCtx := dbmodel.ContextWithTx(ctx, tx)
-		found, err := query(txCtx, errors2.SourceAPIKey, "Failed to find the source of the API key.",
-			scripts.GetSourceOfAPIKey, keyID, orgID)
-		if err != nil {
-			return err
-		}
-		if len(found) == 0 {
-			return ErrKeyNotFound
-		}
-		sourceID := rows.String(found[0], "source_id")
-		locked, err := query(txCtx, errors2.SourceAPIKey, "Failed to lock the source.", scripts.LockSource,
-			sourceID, orgID)
-		if err != nil {
-			return err
-		}
-		if len(locked) == 0 {
-			return ErrKeyNotFound // the source, and its keys with it, was deleted after the first read
-		}
-		keys, err := query(txCtx, errors2.SourceAPIKey, "Failed to lock the API keys of the source.",
-			scripts.LockSourceAPIKeys, sourceID, orgID)
-		if err != nil {
-			return err
-		}
-		if !slices.ContainsFunc(keys, func(row map[string]interface{}) bool {
-			return rows.String(row, "key_id") == keyID
-		}) {
-			return ErrKeyNotFound // another delete removed the key after the first read
-		}
-		if len(keys) == 1 {
-			return ErrLastKey
-		}
-		if _, err := tx.ExecContext(ctx, scripts.DeleteSourceAPIKey, keyID, orgID); err != nil {
-			return serverError(errors2.SourceAPIKey, "Failed to delete the API key.", err)
-		}
-		return nil
-	})
+	_, err := query(ctx, errors2.SourceAPIKey, "Failed to delete the API key.", scripts.DeleteSourceAPIKey, keyID,
+		orgID)
+	return err
 }

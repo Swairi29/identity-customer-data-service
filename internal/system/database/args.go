@@ -138,3 +138,12 @@ func NormalizeSQLiteArgs(args []interface{}) []interface{} {
 
 	return normalized
 }
+
+// NullIfEmpty binds an empty string as SQL NULL, so a missing value is stored the same on every datasource.
+// Oracle stores an empty string as NULL anyway.
+func NullIfEmpty(value string) interface{} {
+	if value == "" {
+		return nil
+	}
+	return value
+}

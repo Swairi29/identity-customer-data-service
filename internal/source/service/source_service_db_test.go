@@ -493,6 +493,9 @@ func TestCreateSourceAPIKeyRefused(t *testing.T) {
 	description = requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
 	assert.Equal(t, fmt.Sprintf("No source with ID '%s' exists in organization '%s'.", unknown, env.org.Handle),
 		description)
+	_, err = env.svc.CreateSourceAPIKey(env.ctx, env.addPrimaryOrg(t), created.SourceID)
+	requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
+	assert.Equal(t, 2, env.count(t, "source_api_keys"), "no key is stored")
 }
 
 // TestGetSourceAPIKeys checks the list: the latest first, no values, and a 404 when there is no source (Q2).
@@ -528,6 +531,12 @@ func TestDeleteSourceAPIKeyRefused(t *testing.T) {
 	description = requireClientError(t, err, http.StatusNotFound, errors2.SourceAPIKeyNotFound.Code)
 	assert.Equal(t, fmt.Sprintf("No API key with ID '%s' exists in organization '%s'.", unknown, env.org.Handle),
 		description, "the contract text")
+
+	rotated, err := env.svc.CreateSourceAPIKey(env.ctx, env.org, created.SourceID)
+	require.NoError(t, err)
+	err = env.svc.DeleteSourceAPIKey(env.ctx, env.addPrimaryOrg(t), rotated.APIKeys[0].KeyID)
+	requireClientError(t, err, http.StatusNotFound, errors2.SourceAPIKeyNotFound.Code)
+	assert.Equal(t, 2, env.count(t, "source_api_keys"), "another organization's key is not deleted")
 }
 
 func TestChildOrganizationAPIKeys(t *testing.T) {
