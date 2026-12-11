@@ -26,6 +26,7 @@ info:
     - Review and resolve the profile merges that identity resolution held back.
     - Manage consent categories and the attributes each category covers.
     - Register and manage the data sources of an organization.
+    - Register and manage the destinations an organization sends profile data to, decide which attributes each may receive, and send a profile to a destination.
     - Configure the service for an organization.
     - Share schema attributes and unification rules with child organizations, and select which
       child organizations can use the service.
@@ -2079,6 +2080,789 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /destination-templates:
+    get:
+      tags: [Destinations]
+      summary: Get the destination templates
+      description: |
+        The types a destination can have, each with the `config` fields and the auth methods it
+        takes, so a console can build its form. The templates are fixed in CDS: they are the same
+        for every organization. A child organization reads them with `org:destination:view`.
+
+        <br><b>Scope required:</b> `destination:view`
+      operationId: getDestinationTemplates
+      responses:
+        '200':
+          description: The destination templates, one per destination type.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DestinationTemplate'
+              examples:
+                webhook:
+                  summary: The `WEBHOOK` template. The `MI_INTEGRATOR` template has the same shape.
+                  value:
+                    - type: WEBHOOK
+                      display_name: Webhook
+                      description: An HTTPS endpoint of the organization's own app or service.
+                      config_fields:
+                        - name: url
+                          value_type: uri
+                          required: true
+                          secret: false
+                          description: Absolute `https` URL that receives the data.
+                        - name: headers
+                          value_type: map
+                          required: false
+                          secret: false
+                          description: Extra headers sent with every request, at most 20.
+                        - name: timeout_ms
+                          value_type: integer
+                          required: false
+                          secret: false
+                          default: 10000
+                          description: Request timeout in milliseconds, 1000 to 30000.
+                      auth_types:
+                        - type: NONE
+                          fields: []
+                          description: No credentials are sent.
+                        - type: API_KEY
+                          fields:
+                            - name: header
+                              value_type: string
+                              required: false
+                              secret: false
+                              default: X-API-Key
+                              description: Name of the header that carries the key.
+                            - name: value
+                              value_type: string
+                              required: true
+                              secret: true
+                              description: The API key.
+                          description: An API key in a header.
+                        - type: BEARER
+                          fields:
+                            - name: token
+                              value_type: string
+                              required: true
+                              secret: true
+                              description: 'The token sent as `Authorization: Bearer <token>`.'
+                          description: A fixed bearer token.
+                        - type: BASIC
+                          fields:
+                            - name: username
+                              value_type: string
+                              required: true
+                              secret: false
+                              description: The user name.
+                            - name: password
+                              value_type: string
+                              required: true
+                              secret: true
+                              description: The password.
+                          description: HTTP basic authentication.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /destinations:
+    post:
+      tags: [Destinations]
+      summary: Add a destination
+      description: |
+        Registers a destination, optionally with its attribute `permissions`, in one
+        transaction: if anything is invalid, nothing is created. Omitted `permissions` means the
+        destination receives nothing, omitted `enabled` is `true`, and omitted `auth` is `NONE`,
+        which is refused where `NONE` is not allowed. The 201 carries the full destination with
+        its `destination_id`; `auth` is returned without its secrets.
+
+        A body that is malformed, has an unknown field, breaks a field rule or is larger than
+        1 MiB gives a 400 (CDS-18101). A permission that breaks a rule gives a 400 (CDS-18104),
+        and a `config` or `auth` that does not fit the `type` gives a 400 (CDS-18105). A name
+        another destination of the organization uses gives a 409 (CDS-18107). A child
+        organization cannot add a destination.
+
+        <br><b>Scope required:</b> `destination:create`
+      operationId: addDestination
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DestinationRequest'
+            examples:
+              webhookWithPermissions:
+                summary: A webhook with API key auth and two permissions
+                value:
+                  name: Loyalty webhook
+                  type: WEBHOOK
+                  description: Sends loyalty profile changes to the rewards service
+                  icon_url: https://cdn.example.com/icons/loyalty.png
+                  config:
+                    url: https://rewards.example.com/cds/events
+                    headers:
+                      X-Tenant: acme
+                    timeout_ms: 5000
+                  auth:
+                    type: API_KEY
+                    header: X-API-Key
+                    value: example-api-key-1
+                  permissions:
+                    - attribute: identity_attributes.email
+                      read: true
+                    - attribute: traits.loyalty_tier
+                      read: true
+              miIntegratorWithoutPermissions:
+                summary: An MI integrator on Devant with OAuth2 auth and no permissions
+                value:
+                  name: Devant CRM sync
+                  type: MI_INTEGRATOR
+                  description: Sends profiles to the CRM sync integration in Devant
+                  config:
+                    endpoint_url: https://crm-sync.example.devant.dev/profiles
+                    deployment: DEVANT
+                  auth:
+                    type: OAUTH2_CLIENT_CREDENTIALS
+                    token_url: https://sts.example.devant.dev/oauth2/token
+                    client_id: cds-crm-sync
+                    client_secret: example-client-secret
+      responses:
+        '201':
+          description: Destination added. `auth` is returned without its secrets.
+          headers:
+            Location:
+              description: URL of the new destination, `.../destinations/{destinationId}`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationCreated'
+              examples:
+                webhookWithPermissions:
+                  summary: The new webhook with its `destination_id` and sorted permissions
+                  value:
+                    destination_id: 8c2f4e1a-5b7d-4e3a-9f6c-1a2b3c4d5e6f
+                    name: Loyalty webhook
+                    type: WEBHOOK
+                    description: Sends loyalty profile changes to the rewards service
+                    icon_url: https://cdn.example.com/icons/loyalty.png
+                    enabled: true
+                    config:
+                      url: https://rewards.example.com/cds/events
+                      headers:
+                        X-Tenant: acme
+                      timeout_ms: 5000
+                    auth:
+                      type: API_KEY
+                      header: X-API-Key
+                    permissions:
+                      - attribute: identity_attributes.email
+                        read: true
+                      - attribute: traits.loyalty_tier
+                        read: true
+                    created_at: '2026-12-10T06:00:00Z'
+                    updated_at: '2026-12-10T06:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/DestinationConflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    get:
+      tags: [Destinations]
+      summary: Get all destinations
+      description: |
+        The destinations of the organization, newest first, as a plain array without pagination
+        (empty when there are none). Each item is a short summary: no config, auth, permissions
+        or timestamps. Get one destination for the full details. A deleted destination is never
+        listed. A child organization lists only its own destinations, with
+        `org:destination:view`.
+
+        <br><b>Scope required:</b> `destination:view`
+      operationId: getAllDestinations
+      responses:
+        '200':
+          description: Destinations retrieved
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Destination'
+              examples:
+                twoDestinations:
+                  summary: One destination with an icon, one without and disabled
+                  value:
+                    - destination_id: 8c2f4e1a-5b7d-4e3a-9f6c-1a2b3c4d5e6f
+                      name: Loyalty webhook
+                      type: WEBHOOK
+                      description: Sends loyalty profile changes to the rewards service
+                      icon_url: https://cdn.example.com/icons/loyalty.png
+                      enabled: true
+                    - destination_id: 2d7b9e4c-6a1f-4c8d-b3e5-7f9a1c2e4d68
+                      name: Devant CRM sync
+                      type: MI_INTEGRATOR
+                      description: Sends profiles to the CRM sync integration in Devant
+                      enabled: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /destinations/{destinationId}:
+    parameters:
+      - $ref: '#/components/parameters/DestinationId'
+    get:
+      tags: [Destinations]
+      summary: Get destination by ID
+      description: |
+        The full destination with its `config`, its `auth` without secrets, its `permissions`
+        (sorted, `[]` when none) and timestamps. It does not repeat `destination_id`.
+
+        A `destinationId` that is not a UUID gives a 400 (CDS-18102). A destination the
+        organization does not have, or a deleted one, gives a 404 (CDS-18106). A child
+        organization reads only its own destinations, with `org:destination:view`.
+
+        <br><b>Scope required:</b> `destination:view`
+      operationId: getDestination
+      responses:
+        '200':
+          description: Destination retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationDetails'
+              examples:
+                webhookWithPermissions:
+                  summary: A webhook with permissions
+                  value:
+                    name: Loyalty webhook
+                    type: WEBHOOK
+                    description: Sends loyalty profile changes to the rewards service
+                    icon_url: https://cdn.example.com/icons/loyalty.png
+                    enabled: true
+                    config:
+                      url: https://rewards.example.com/cds/events
+                      headers:
+                        X-Tenant: acme
+                      timeout_ms: 5000
+                    auth:
+                      type: API_KEY
+                      header: X-API-Key
+                    permissions:
+                      - attribute: identity_attributes.email
+                        read: true
+                      - attribute: traits.loyalty_tier
+                        read: true
+                    created_at: '2026-12-10T06:00:00Z'
+                    updated_at: '2026-12-10T06:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DestinationNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    patch:
+      tags: [Destinations]
+      summary: Update a destination
+      description: |
+        Changes only the fields sent, in one transaction; `updated_at` is set by CDS. `config`
+        replaces the whole object and must still fit the `type`. `auth` left out keeps the stored
+        auth; sent with the same `type`, it may leave out its secret to keep the stored one; sent
+        with a different `type`, it must carry all of that type's required fields, secret
+        included. `permissions` replaces the whole list. Returns the full destination with its
+        `destination_id`, with `auth` without its secrets.
+
+        A body that breaks a rule gives a 400 (CDS-18101, CDS-18104 or CDS-18105, as for
+        `POST /destinations`). A destination the organization does not have, or a deleted one,
+        gives a 404 (CDS-18106), and a name another destination uses gives a 409 (CDS-18107). A
+        child organization cannot update a destination.
+
+        <br><b>Scope required:</b> `destination:update`
+      operationId: patchDestination
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DestinationPatch'
+            examples:
+              renameAndRemoveIcon:
+                summary: Rename the destination and remove its icon; the rest unchanged
+                value:
+                  name: Rewards webhook
+                  icon_url: null
+              rotateApiKey:
+                summary: Replace the API key; the header name and everything else unchanged
+                value:
+                  auth:
+                    type: API_KEY
+                    header: X-API-Key
+                    value: example-api-key-2
+      responses:
+        '200':
+          description: |
+            Destination updated. The body is the full destination with its `destination_id`;
+            `auth` is returned without its secrets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationUpdated'
+              examples:
+                rotateApiKey:
+                  summary: After replacing the API key; the new key is not returned
+                  value:
+                    destination_id: 8c2f4e1a-5b7d-4e3a-9f6c-1a2b3c4d5e6f
+                    name: Loyalty webhook
+                    type: WEBHOOK
+                    description: Sends loyalty profile changes to the rewards service
+                    icon_url: https://cdn.example.com/icons/loyalty.png
+                    enabled: true
+                    config:
+                      url: https://rewards.example.com/cds/events
+                      headers:
+                        X-Tenant: acme
+                      timeout_ms: 5000
+                    auth:
+                      type: API_KEY
+                      header: X-API-Key
+                    permissions:
+                      - attribute: identity_attributes.email
+                        read: true
+                      - attribute: traits.loyalty_tier
+                        read: true
+                    created_at: '2026-12-10T06:00:00Z'
+                    updated_at: '2026-12-11T09:45:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DestinationNotFound'
+        '409':
+          $ref: '#/components/responses/DestinationConflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    delete:
+      tags: [Destinations]
+      summary: Delete destination
+      description: |
+        Deletes the destination's secrets and attribute permissions at once, and keeps the
+        destination as deleted: no call returns it, it cannot be changed or delivered to, and its
+        name can be used again. Its delivery records are kept but can no longer be read through
+        the API.
+
+        The call is idempotent: deleting a destination that does not exist, or is already
+        deleted, also returns a 204. A `destinationId` that is not a UUID gives a 400
+        (CDS-18102). A child organization cannot delete a destination.
+
+        <br><b>Scope required:</b> `destination:delete`
+      operationId: deleteDestination
+      responses:
+        '204':
+          description: Destination deleted, or it did not exist.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /destinations/{destinationId}/permissions:
+    parameters:
+      - $ref: '#/components/parameters/DestinationId'
+    get:
+      tags: [Destinations]
+      summary: Get the attribute permissions of a destination
+      description: |
+        Every permission of the destination in one list, sorted by `attribute`;
+        `{"permissions": []}` when it has none. A child organization reads only its own
+        destinations, with `org:destination:view`.
+
+        <br><b>Scope required:</b> `destination:view`
+      operationId: getDestinationPermissions
+      responses:
+        '200':
+          description: The permissions of the destination.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationPermissionList'
+              examples:
+                someAttributes:
+                  summary: A destination with permissions on all three kinds of attribute
+                  value:
+                    permissions:
+                      - attribute: application_data.mobile_app.theme
+                        read: true
+                      - attribute: identity_attributes.email
+                        read: true
+                      - attribute: traits.loyalty_tier
+                        read: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DestinationNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    put:
+      tags: [Destinations]
+      summary: Replace the attribute permissions of a destination
+      description: |
+        Replaces all the permissions with the list sent, in one transaction;
+        `{"permissions": []}` removes them all. Returns the stored list. A permission that breaks
+        a rule gives a 400 (CDS-18104). A child organization cannot change permissions.
+
+        <br><b>Scope required:</b> `destination:update`
+      operationId: putDestinationPermissions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DestinationPermissionList'
+            examples:
+              replace:
+                summary: Replace the permissions with these two
+                value:
+                  permissions:
+                    - attribute: traits.loyalty_tier
+                      read: true
+                    - attribute: identity_attributes.email
+                      read: true
+      responses:
+        '200':
+          description: Permissions replaced. The body is the stored list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationPermissionList'
+              example:
+                permissions:
+                  - attribute: identity_attributes.email
+                    read: true
+                  - attribute: traits.loyalty_tier
+                    read: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DestinationNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    patch:
+      tags: [Destinations]
+      summary: Change some attribute permissions of a destination
+      description: |
+        Changes only the attributes sent, in one transaction: a new attribute is added, a listed
+        one gets the new `read`, and one sent with `read: false` is removed. Attributes not sent
+        stay as they are. The list must not be empty. Returns the full stored list. A permission
+        that breaks a rule gives a 400 (CDS-18104). A child organization cannot change
+        permissions.
+
+        <br><b>Scope required:</b> `destination:update`
+      operationId: patchDestinationPermissions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/DestinationPermissionList'
+                - type: object
+                  properties:
+                    permissions:
+                      minItems: 1
+            examples:
+              addOneRemoveOne:
+                summary: Add the theme, and remove the email
+                value:
+                  permissions:
+                    - attribute: application_data.mobile_app.theme
+                      read: true
+                    - attribute: identity_attributes.email
+                      read: false
+      responses:
+        '200':
+          description: Permissions changed. The body is the full stored list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationPermissionList'
+              example:
+                permissions:
+                  - attribute: application_data.mobile_app.theme
+                    read: true
+                  - attribute: traits.loyalty_tier
+                    read: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DestinationNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /destinations/{destinationId}/deliveries:
+    parameters:
+      - $ref: '#/components/parameters/DestinationId'
+    post:
+      tags: [Destinations]
+      summary: Send a profile to a destination
+      description: |
+        Sends one profile to the destination now and records the attempt as a delivery. In
+        order, CDS:
+
+        1. Loads the destination and the profile. If the profile was merged into another, the
+           merged profile is sent.
+        2. Keeps only the attributes the destination's permissions allow.
+        3. Applies consent: an attribute is sent only if the destination's permissions allow it
+           **and** it is covered by a consent the profile gave under a mandatory category, or
+           under a `destination` category that lists this destination.
+        4. Builds a JSON body with the `event_id`, `org_handle`, `destination_id`, the merged
+           `profile_id`, `user_id` when the profile is linked, `sent_at`, and a `profile` object
+           holding only the attributes left.
+        5. Adds the auth and sends it, with the timeout of the destination's type.
+        6. Records a `Delivery`.
+
+        A `FAILED` or `SKIPPED` delivery is still a 200: the call worked, and the delivery says
+        what happened. A destination with no permissions, or a profile with nothing left to send,
+        is `SKIPPED` and nothing is sent. If a delivery with the same `event_id` already
+        succeeded for this destination, nothing is sent again and that delivery is returned.
+
+        CDS does not retry for now: retrying is the caller's job, with the same `event_id`, so
+        the receiver can drop duplicates.
+
+        A body that is malformed, has an unknown field or is larger than 1 MiB gives a 400
+        (CDS-18101), and a `destinationId` that is not a UUID gives a 400 (CDS-18102). A
+        destination the organization does not have, or a deleted one, gives a 404 (CDS-18106),
+        and so does a profile that does not exist. A disabled destination gives a 409
+        (CDS-18108): nothing is sent and nothing is recorded. A child organization cannot send to
+        a destination.
+
+        <br><b>Scope required:</b> `destination:deliver`
+      operationId: createDelivery
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliveryRequest'
+            examples:
+              withEventId:
+                summary: Send a profile, with the caller's own event ID
+                value:
+                  profile_id: 0b5d7f9a-2c4e-4a6b-8d1f-3e5a7c9b1d24
+                  event_id: 7a2c4e6f-9b1d-4c3e-8f5a-2d4b6c8e1f39
+      responses:
+        '200':
+          description: |
+            The delivery: what was attempted and how it ended. `FAILED` and `SKIPPED` deliveries
+            are 200s too.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+              examples:
+                success:
+                  summary: The destination accepted the profile
+                  value:
+                    delivery_id: 4e8a2c6f-1b3d-4f7a-9c5e-8d2b6a4f1e37
+                    event_id: 7a2c4e6f-9b1d-4c3e-8f5a-2d4b6c8e1f39
+                    profile_id: 0b5d7f9a-2c4e-4a6b-8d1f-3e5a7c9b1d24
+                    status: SUCCESS
+                    http_status: 200
+                    created_at: '2026-12-11T10:00:00Z'
+                failedTimeout:
+                  summary: The destination did not answer in time
+                  value:
+                    delivery_id: 6b1d3f5a-8c2e-4a9d-b7f3-1e5c9a2d6b84
+                    event_id: 1c3e5a7b-4d6f-4b8a-9e2c-5f7a9b1d3e46
+                    profile_id: 0b5d7f9a-2c4e-4a6b-8d1f-3e5a7c9b1d24
+                    status: FAILED
+                    error: The destination did not answer within 5000 ms.
+                    created_at: '2026-12-11T10:05:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: |
+            Not Found. The organization has no destination with this ID, the destination is
+            deleted (CDS-18106), or the profile does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: CDS-18106
+                message: Destination not found.
+                description: No destination with ID '8c2f4e1a-5b7d-4e3a-9f6c-1a2b3c4d5e6f' exists in organization 'carbon.super'.
+        '409':
+          $ref: '#/components/responses/DestinationDisabled'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    get:
+      tags: [Destinations]
+      summary: Get the deliveries of a destination
+      description: |
+        The delivery records of the destination, newest first, optionally narrowed to one
+        profile or one status. A `profile_id` that is not a UUID, a `status` that is not listed
+        or a `destinationId` that is not a UUID gives a 400. A destination the organization does
+        not have, or a deleted one, gives a 404 (CDS-18106). A child organization reads only its
+        own destinations, with `org:destination:view`.
+
+        <br><b>Scope required:</b> `destination:view`
+      operationId: getDeliveries
+      parameters:
+        - name: profile_id
+          in: query
+          required: false
+          description: Only the deliveries of this profile, the `profile_id` the delivery asked for.
+          schema:
+            type: string
+            format: uuid
+          example: 0b5d7f9a-2c4e-4a6b-8d1f-3e5a7c9b1d24
+        - name: status
+          in: query
+          required: false
+          description: Only the deliveries with this status.
+          schema:
+            $ref: '#/components/schemas/DeliveryStatus'
+        - name: page_size
+          in: query
+          required: false
+          description: |
+            Maximum number of deliveries to return. Defaults to 20. A value above 200 is treated
+            as 200, and 0 returns an empty page. A value that is not a whole number, or is
+            negative, gives a 400.
+          schema:
+            type: integer
+            minimum: 0
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: |
+            Opaque cursor from `next_cursor` or `previous_cursor` of a previous page. An invalid
+            cursor gives a 400.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The deliveries of the destination, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryList'
+              examples:
+                twoDeliveries:
+                  summary: A page with a failed delivery and the successful retry of the same event
+                  value:
+                    pagination:
+                      count: 2
+                      page_size: 20
+                    deliveries:
+                      - delivery_id: 4e8a2c6f-1b3d-4f7a-9c5e-8d2b6a4f1e37
+                        event_id: 1c3e5a7b-4d6f-4b8a-9e2c-5f7a9b1d3e46
+                        profile_id: 0b5d7f9a-2c4e-4a6b-8d1f-3e5a7c9b1d24
+                        status: SUCCESS
+                        http_status: 200
+                        created_at: '2026-12-11T10:06:00Z'
+                      - delivery_id: 6b1d3f5a-8c2e-4a9d-b7f3-1e5c9a2d6b84
+                        event_id: 1c3e5a7b-4d6f-4b8a-9e2c-5f7a9b1d3e46
+                        profile_id: 0b5d7f9a-2c4e-4a6b-8d1f-3e5a7c9b1d24
+                        status: FAILED
+                        http_status: 503
+                        error: The destination answered with HTTP 503.
+                        created_at: '2026-12-11T10:05:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DestinationNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /destinations/{destinationId}/test:
+    parameters:
+      - $ref: '#/components/parameters/DestinationId'
+    post:
+      tags: [Destinations]
+      summary: Test a destination
+      description: |
+        Sends a sample body, with `test: true` and an empty `profile`, to the
+        destination with its stored config and auth, so an admin can check the endpoint and the
+        credentials. The call takes no body. It works on a disabled destination too, and nothing
+        is stored: the result is not a delivery.
+
+        A `destinationId` that is not a UUID gives a 400 (CDS-18102). A destination the
+        organization does not have, or a deleted one, gives a 404 (CDS-18106). A child
+        organization cannot test a destination.
+
+        <br><b>Scope required:</b> `destination:update`
+      operationId: testDestination
+      responses:
+        '200':
+          description: The result of the test call. It is not stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationTestResult'
+              examples:
+                success:
+                  summary: The destination accepted the test call
+                  value:
+                    status: SUCCESS
+                    http_status: 200
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DestinationNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /config:
     get:
       tags: [Admin Config]
@@ -2627,6 +3411,15 @@ components:
         type: string
         format: uuid
       example: 5b1e9c3a-7d2f-4e8b-9a6c-2f4d8e1b7c35
+    DestinationId:
+      name: destinationId
+      in: path
+      required: true
+      description: The `destination_id` CDS generated when the destination was added.
+      schema:
+        type: string
+        format: uuid
+      example: 8c2f4e1a-5b7d-4e3a-9f6c-1a2b3c4d5e6f
     RuleId:
       name: ruleId
       in: path
@@ -2720,6 +3513,36 @@ components:
             code: CDS-18029
             message: API key not found.
             description: No API key with ID '5b1e9c3a-7d2f-4e8b-9a6c-2f4d8e1b7c35' exists in organization 'carbon.super'.
+    DestinationNotFound:
+      description: Not Found. The organization has no destination with this ID, or it is deleted.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CDS-18106
+            message: Destination not found.
+            description: No destination with ID '8c2f4e1a-5b7d-4e3a-9f6c-1a2b3c4d5e6f' exists in organization 'carbon.super'.
+    DestinationConflict:
+      description: Conflict. Another destination of the organization already uses this name.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CDS-18107
+            message: Destination already exists.
+            description: A destination named 'Loyalty webhook' already exists in this organization.
+    DestinationDisabled:
+      description: Conflict. The destination is disabled, so nothing is sent and nothing is recorded.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CDS-18108
+            message: Destination disabled.
+            description: The destination '8c2f4e1a-5b7d-4e3a-9f6c-1a2b3c4d5e6f' is disabled. Enable it before sending data to it.
     ProfileNotFound:
       description: Not Found. The profile does not exist.
       content:
@@ -3538,6 +4361,804 @@ components:
         permissions:
           $ref: '#/components/schemas/SourcePermissions'
 
+    DestinationRequest:
+      type: object
+      additionalProperties: false
+      description: The body of `POST /destinations`. Fields that are not listed are rejected.
+      required:
+        - name
+        - type
+        - description
+        - config
+      properties:
+        name:
+          $ref: '#/components/schemas/DestinationName'
+        type:
+          $ref: '#/components/schemas/DestinationType'
+        description:
+          $ref: '#/components/schemas/DestinationDescription'
+        icon_url:
+          $ref: '#/components/schemas/DestinationIconUrl'
+        enabled:
+          $ref: '#/components/schemas/DestinationEnabled'
+        config:
+          $ref: '#/components/schemas/DestinationConfig'
+        auth:
+          allOf:
+            - $ref: '#/components/schemas/DestinationAuth'
+          description: Omitted means `NONE`, which is refused where `NONE` is not allowed.
+        permissions:
+          allOf:
+            - $ref: '#/components/schemas/DestinationPermissions'
+          description: Omitted means the destination receives nothing.
+
+    DestinationPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: |
+        The body of `PATCH /destinations/{destinationId}`: only the fields sent change.
+        `destination_id`, `type`, `created_at` and `updated_at` cannot change, and `null` is
+        rejected for `name`, `description`, `enabled`, `config`, `auth` and `permissions`.
+      properties:
+        name:
+          $ref: '#/components/schemas/DestinationName'
+        description:
+          $ref: '#/components/schemas/DestinationDescription'
+        icon_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          nullable: true
+          description: The new absolute `https` icon URL; `null` removes the icon.
+          example: https://cdn.example.com/icons/loyalty-v2.png
+        enabled:
+          $ref: '#/components/schemas/DestinationEnabled'
+        config:
+          allOf:
+            - $ref: '#/components/schemas/DestinationConfig'
+          description: Replaces the whole object. It must still fit the destination's `type`.
+        auth:
+          allOf:
+            - $ref: '#/components/schemas/DestinationAuthPatch'
+          description: |
+            Left out, the stored auth is kept. Sent with the stored `type`, it may leave out the
+            secret field to keep the stored secret; see `DestinationAuthPatch`.
+        permissions:
+          allOf:
+            - $ref: '#/components/schemas/DestinationPermissions'
+          description: Replaces the whole list; `[]` removes every permission.
+
+    DestinationName:
+      type: string
+      minLength: 1
+      maxLength: 255
+      description: >-
+        Display name, 1 to 255 characters after trimming, unique among the organization's
+        destinations that are not deleted. Case-sensitive.
+      example: Loyalty webhook
+
+    DestinationDescription:
+      type: string
+      minLength: 1
+      maxLength: 1024
+      description: >-
+        What the destination is and what data it receives; 1 to 1024 characters after trimming.
+      example: Sends loyalty profile changes to the rewards service
+
+    DestinationIconUrl:
+      type: string
+      format: uri
+      maxLength: 2048
+      description: Absolute `https` URL of the icon shown for the destination. Optional.
+      example: https://cdn.example.com/icons/loyalty.png
+
+    DestinationIdValue:
+      type: string
+      format: uuid
+      readOnly: true
+      description: Identifier CDS generated when the destination was added, a lowercase UUID.
+      example: 8c2f4e1a-5b7d-4e3a-9f6c-1a2b3c4d5e6f
+
+    DestinationType:
+      type: string
+      enum:
+        - WEBHOOK
+        - MI_INTEGRATOR
+      description: |
+        The kind of destination, fixed when it is created: `WEBHOOK` (an HTTPS endpoint of the
+        organization's own app or service) or `MI_INTEGRATOR` (an integration in Devant, the MI
+        cloud component or an on-premises Micro Integrator).
+      example: WEBHOOK
+
+    DestinationEnabled:
+      type: boolean
+      default: true
+      description: |
+        Whether CDS may send data to the destination. A disabled destination keeps its
+        settings; a delivery to it is refused with a 409 (CDS-18108).
+      example: true
+
+    DestinationConfig:
+      description: |
+        Where and how CDS sends data. The shape must match the destination's `type`:
+        `WebhookConfig` for `WEBHOOK`, `MiIntegratorConfig` for `MI_INTEGRATOR`; otherwise the
+        request is a 400 (CDS-18105).
+
+        Every URL must be absolute `https`. CDS refuses to send to private, loopback and
+        link-local addresses, unless the deployment allows them, for local and on-premises
+        testing.
+      oneOf:
+        - $ref: '#/components/schemas/WebhookConfig'
+        - $ref: '#/components/schemas/MiIntegratorConfig'
+
+    WebhookConfig:
+      type: object
+      additionalProperties: false
+      description: The `config` of a `WEBHOOK` destination.
+      required:
+        - url
+      properties:
+        url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Absolute `https` URL that receives the data.
+          example: https://rewards.example.com/cds/events
+        headers:
+          type: object
+          maxProperties: 20
+          additionalProperties:
+            type: string
+          description: |
+            Extra headers sent with every request, at most 20. These names are refused:
+            `Authorization`, `Content-Type`, `Content-Length`, `Host`, and the API key header
+            name of the destination's `auth`. The values are not secret, and are returned as
+            stored.
+          example:
+            X-Tenant: acme
+        timeout_ms:
+          type: integer
+          minimum: 1000
+          maximum: 30000
+          default: 10000
+          description: How long CDS waits for an answer, in milliseconds.
+          example: 5000
+
+    MiIntegratorConfig:
+      type: object
+      additionalProperties: false
+      description: The `config` of an `MI_INTEGRATOR` destination.
+      required:
+        - endpoint_url
+        - deployment
+      properties:
+        endpoint_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Absolute `https` invoke URL of the integration.
+          example: https://crm-sync.example.devant.dev/profiles
+        deployment:
+          type: string
+          enum:
+            - DEVANT
+            - MI_CLOUD
+            - ON_PREM
+          description: Where the integration runs.
+          example: DEVANT
+
+    DestinationAuth:
+      description: |
+        How CDS authenticates to the destination, one shape per `type`.
+
+        - `WEBHOOK` takes `NONE`, `API_KEY`, `BEARER` or `BASIC`.
+        - `MI_INTEGRATOR` takes `API_KEY` or `OAUTH2_CLIENT_CREDENTIALS`, and `NONE` only when
+          `deployment` is `ON_PREM`.
+
+        Any other pair is a 400 (CDS-18105). Omitted on create, `auth` is `NONE`, and is refused
+        where `NONE` is not allowed.
+
+        The secrets, `value`, `token`, `password` and `client_secret`, are encrypted at rest and
+        never returned: responses carry the `auth` object without them.
+
+        On `PATCH`, `auth` follows `DestinationAuthPatch`: left out, the stored auth is kept, and
+        sent with the stored `type`, it may leave out its secret field to keep the stored secret.
+
+        For `OAUTH2_CLIENT_CREDENTIALS`, CDS fetches a token from `token_url` with the client
+        credentials before sending, and caches it until it expires.
+      oneOf:
+        - $ref: '#/components/schemas/DestinationAuthNone'
+        - $ref: '#/components/schemas/DestinationAuthApiKey'
+        - $ref: '#/components/schemas/DestinationAuthBearer'
+        - $ref: '#/components/schemas/DestinationAuthBasic'
+        - $ref: '#/components/schemas/DestinationAuthOAuth2'
+      discriminator:
+        propertyName: type
+        mapping:
+          NONE: '#/components/schemas/DestinationAuthNone'
+          API_KEY: '#/components/schemas/DestinationAuthApiKey'
+          BEARER: '#/components/schemas/DestinationAuthBearer'
+          BASIC: '#/components/schemas/DestinationAuthBasic'
+          OAUTH2_CLIENT_CREDENTIALS: '#/components/schemas/DestinationAuthOAuth2'
+
+    DestinationAuthNone:
+      type: object
+      additionalProperties: false
+      description: No credentials are sent.
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          enum: [NONE]
+
+    DestinationAuthApiKey:
+      type: object
+      additionalProperties: false
+      description: An API key sent in a header.
+      required:
+        - type
+        - value
+      properties:
+        type:
+          type: string
+          enum: [API_KEY]
+        header:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: |
+            Name of the header that carries the key. Omitted, it is `X-API-Key` for a `WEBHOOK`
+            and `api-key` for an `MI_INTEGRATOR`. Responses always include it.
+          example: X-API-Key
+        value:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          writeOnly: true
+          description: The API key. Never returned.
+          example: example-api-key-1
+
+    DestinationAuthBearer:
+      type: object
+      additionalProperties: false
+      description: 'A fixed token sent as `Authorization: Bearer <token>`.'
+      required:
+        - type
+        - token
+      properties:
+        type:
+          type: string
+          enum: [BEARER]
+        token:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          writeOnly: true
+          description: The bearer token. Never returned.
+
+    DestinationAuthBasic:
+      type: object
+      additionalProperties: false
+      description: HTTP basic authentication.
+      required:
+        - type
+        - username
+        - password
+      properties:
+        type:
+          type: string
+          enum: [BASIC]
+        username:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: The user name.
+          example: cds-sender
+        password:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          writeOnly: true
+          description: The password. Never returned.
+
+    DestinationAuthOAuth2:
+      type: object
+      additionalProperties: false
+      description: |
+        An OAuth2 access token, fetched by CDS from `token_url` with the client credentials grant
+        and cached until it expires.
+      required:
+        - type
+        - token_url
+        - client_id
+        - client_secret
+      properties:
+        type:
+          type: string
+          enum: [OAUTH2_CLIENT_CREDENTIALS]
+        token_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Absolute `https` URL of the token endpoint.
+          example: https://sts.example.devant.dev/oauth2/token
+        client_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: The client ID.
+          example: cds-crm-sync
+        client_secret:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          writeOnly: true
+          description: The client secret. Never returned.
+        scope:
+          type: string
+          maxLength: 1024
+          description: The scopes to ask for, separated by spaces. Optional.
+
+    DestinationAuthPatch:
+      type: object
+      additionalProperties: false
+      description: |
+        The `auth` of `PATCH /destinations/{destinationId}`. It takes the fields of the
+        `DestinationAuth` shape of its `type`, with the same rules, except for the secret:
+
+        - Sent with the stored `type`, the secret field (`value`, `token`, `password` or
+          `client_secret`) may be left out to keep the stored secret.
+        - Sent with a different `type`, it must carry all of that type's required fields, secret
+          included.
+
+        A field that does not belong to the `type`, or a missing required field other than the
+        kept secret, gives a 400 (CDS-18105).
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          enum: [NONE, API_KEY, BEARER, BASIC, OAUTH2_CLIENT_CREDENTIALS]
+        header:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: For `API_KEY`. Name of the header that carries the key.
+        value:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          writeOnly: true
+          description: For `API_KEY`. The API key. Never returned.
+        token:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          writeOnly: true
+          description: For `BEARER`. The bearer token. Never returned.
+        username:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: For `BASIC`. The user name.
+        password:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          writeOnly: true
+          description: For `BASIC`. The password. Never returned.
+        token_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: For `OAUTH2_CLIENT_CREDENTIALS`. Absolute `https` URL of the token endpoint.
+        client_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: For `OAUTH2_CLIENT_CREDENTIALS`. The client ID.
+        client_secret:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          writeOnly: true
+          description: For `OAUTH2_CLIENT_CREDENTIALS`. The client secret. Never returned.
+        scope:
+          type: string
+          maxLength: 1024
+          description: For `OAUTH2_CLIENT_CREDENTIALS`. The scopes to ask for, separated by spaces.
+
+    Destination:
+      type: object
+      description: |
+        An item of `GET /destinations`. `icon_url` is present only when the destination has one.
+      required:
+        - destination_id
+        - name
+        - type
+        - description
+        - enabled
+      properties:
+        destination_id:
+          $ref: '#/components/schemas/DestinationIdValue'
+        name:
+          $ref: '#/components/schemas/DestinationName'
+        type:
+          $ref: '#/components/schemas/DestinationType'
+        description:
+          $ref: '#/components/schemas/DestinationDescription'
+        icon_url:
+          $ref: '#/components/schemas/DestinationIconUrl'
+        enabled:
+          $ref: '#/components/schemas/DestinationEnabled'
+
+    DestinationDetails:
+      type: object
+      description: |
+        The full destination, returned by `GET /destinations/{destinationId}`, which already
+        names it in the path, so it has no `destination_id`. `icon_url` is present only when set,
+        and `auth` never carries its secrets.
+      required:
+        - name
+        - type
+        - description
+        - enabled
+        - config
+        - auth
+        - permissions
+        - created_at
+        - updated_at
+      properties:
+        name:
+          $ref: '#/components/schemas/DestinationName'
+        type:
+          $ref: '#/components/schemas/DestinationType'
+        description:
+          $ref: '#/components/schemas/DestinationDescription'
+        icon_url:
+          $ref: '#/components/schemas/DestinationIconUrl'
+        enabled:
+          $ref: '#/components/schemas/DestinationEnabled'
+        config:
+          $ref: '#/components/schemas/DestinationConfig'
+        auth:
+          $ref: '#/components/schemas/DestinationAuth'
+        permissions:
+          $ref: '#/components/schemas/DestinationPermissions'
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+          example: '2026-12-10T06:00:00Z'
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+          description: Set by CDS on every change, including a change of permissions.
+          example: '2026-12-10T06:00:00Z'
+
+    DestinationCreated:
+      description: |
+        The response of `POST /destinations`: the full destination with its `destination_id`.
+      allOf:
+        - type: object
+          required:
+            - destination_id
+          properties:
+            destination_id:
+              $ref: '#/components/schemas/DestinationIdValue'
+        - $ref: '#/components/schemas/DestinationDetails'
+
+    DestinationUpdated:
+      description: |
+        The response of `PATCH /destinations/{destinationId}`: the full destination with its
+        `destination_id`.
+      allOf:
+        - type: object
+          required:
+            - destination_id
+          properties:
+            destination_id:
+              $ref: '#/components/schemas/DestinationIdValue'
+        - $ref: '#/components/schemas/DestinationDetails'
+
+    DestinationPermissions:
+      type: array
+      description: |
+        What a destination may receive, one entry per attribute; responses sort by
+        `attribute`. Deny by default: an attribute not listed is never sent. An entry with
+        `read: false` grants nothing and is not stored. When a schema attribute is deleted, its
+        permissions are removed with it.
+      items:
+        $ref: '#/components/schemas/DestinationPermission'
+      example:
+        - attribute: identity_attributes.email
+          read: true
+        - attribute: traits.loyalty_tier
+          read: true
+
+    DestinationPermission:
+      type: object
+      additionalProperties: false
+      description: |
+        What a destination may receive of one attribute. There is no `write`, because a
+        destination only receives data. A `writeOnly` attribute cannot get `read`: CDS never
+        reads it out, so it can never be sent (400, CDS-18104).
+
+        A permission follows its schema attribute, as for sources: after a rename it is returned
+        with the new path, and after a change to `writeOnly` it grants nothing and is left out.
+        A permission whose attribute is renamed to a path this pattern does not allow is not
+        returned either. These changes come from the schema, so they do not change the
+        destination's `updated_at`.
+      required:
+        - attribute
+        - read
+      properties:
+        attribute:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: '^((identity_attributes|traits)\.[^.]+|application_data\.[^.]+\.[^.]+)$'
+          description: |
+            The full path of a top-level attribute that exists in the profile schema of the
+            organization: `identity_attributes.<name>`, `traits.<name>` or
+            `application_data.<application_identifier>.<name>`. A complex attribute such as
+            `traits.address` covers its sub-attributes.
+          example: traits.loyalty_tier
+        read:
+          type: boolean
+          description: The destination may receive the attribute.
+          example: true
+
+    DestinationPermissionList:
+      type: object
+      additionalProperties: false
+      description: The body and response of `/destinations/{destinationId}/permissions`.
+      required:
+        - permissions
+      properties:
+        permissions:
+          $ref: '#/components/schemas/DestinationPermissions'
+
+    DestinationTemplate:
+      type: object
+      description: |
+        One destination type, with the `config` fields and the auth methods it takes. An item of
+        `GET /destination-templates`.
+      required:
+        - type
+        - display_name
+        - description
+        - config_fields
+        - auth_types
+      properties:
+        type:
+          $ref: '#/components/schemas/DestinationType'
+        display_name:
+          type: string
+          example: Webhook
+        description:
+          type: string
+          example: An HTTPS endpoint of the organization's own app or service.
+        config_fields:
+          type: array
+          description: The fields of the type's `config`.
+          items:
+            $ref: '#/components/schemas/DestinationTemplateField'
+        auth_types:
+          type: array
+          description: The auth methods the type takes.
+          items:
+            $ref: '#/components/schemas/DestinationTemplateAuth'
+
+    DestinationTemplateAuth:
+      type: object
+      description: One auth method a destination type takes, with its fields.
+      required:
+        - type
+        - fields
+      properties:
+        type:
+          type: string
+          enum:
+            - NONE
+            - API_KEY
+            - BEARER
+            - BASIC
+            - OAUTH2_CLIENT_CREDENTIALS
+          description: The `type` of the `auth` object.
+          example: API_KEY
+        fields:
+          type: array
+          description: The fields of the `auth` object besides `type`; `[]` for `NONE`.
+          items:
+            $ref: '#/components/schemas/DestinationTemplateField'
+        description:
+          type: string
+          description: What the method is, and when it is allowed.
+          example: Only when `deployment` is `ON_PREM`.
+
+    DestinationTemplateField:
+      type: object
+      description: One field of a `config` or `auth` object, for a console to build its form.
+      required:
+        - name
+        - value_type
+        - required
+        - secret
+      properties:
+        name:
+          type: string
+          description: The field's key in the object.
+          example: url
+        value_type:
+          type: string
+          enum:
+            - string
+            - uri
+            - integer
+            - boolean
+            - enum
+            - map
+          description: The kind of value. `map` is an object of string values.
+          example: uri
+        required:
+          type: boolean
+          description: Whether the field must be sent.
+          example: true
+        secret:
+          type: boolean
+          description: Whether the field is a secret, which is write-only and never returned.
+          example: false
+        enum:
+          type: array
+          description: The allowed values. Present only when `value_type` is `enum`.
+          items:
+            type: string
+        default:
+          description: The value used when the field is left out. Present only when there is one.
+        description:
+          type: string
+          example: Absolute `https` URL that receives the data.
+
+    DeliveryRequest:
+      type: object
+      additionalProperties: false
+      description: The body of `POST /destinations/{destinationId}/deliveries`.
+      required:
+        - profile_id
+      properties:
+        profile_id:
+          type: string
+          format: uuid
+          description: The profile to send.
+          example: 0b5d7f9a-2c4e-4a6b-8d1f-3e5a7c9b1d24
+        event_id:
+          type: string
+          format: uuid
+          description: |
+            The caller's ID for this change. Send the same value when retrying, so the receiver
+            can drop duplicates. Omitted, CDS generates one. If a delivery with this `event_id`
+            already succeeded for this destination, CDS does not send again and returns that
+            delivery.
+          example: 7a2c4e6f-9b1d-4c3e-8f5a-2d4b6c8e1f39
+
+    DeliveryStatus:
+      type: string
+      enum:
+        - SUCCESS
+        - FAILED
+        - SKIPPED
+      description: |
+        How a delivery ended: `SUCCESS` (the destination answered with a 2xx), `FAILED` (any
+        other answer, a timeout or no connection) or `SKIPPED` (nothing was sent; see
+        `skip_reason`).
+      example: SUCCESS
+
+    DeliverySkipReason:
+      type: string
+      enum:
+        - NO_PERMISSIONS
+        - NOTHING_TO_SEND
+      description: |
+        Why nothing was sent: `NO_PERMISSIONS` (the destination has no permissions) or
+        `NOTHING_TO_SEND` (no attribute was left after permissions and consent).
+      example: NO_PERMISSIONS
+
+    Delivery:
+      type: object
+      description: |
+        The record of one attempt to send a profile to a destination. Neither the sent body nor
+        any secret is stored. A 2xx answer is `SUCCESS`; any other answer, a timeout or no
+        connection is `FAILED`. Responses leave out the fields that do not apply, never `null`.
+      required:
+        - delivery_id
+        - event_id
+        - profile_id
+        - status
+        - created_at
+      properties:
+        delivery_id:
+          type: string
+          format: uuid
+          readOnly: true
+          description: Identifier CDS generated for the delivery.
+          example: 4e8a2c6f-1b3d-4f7a-9c5e-8d2b6a4f1e37
+        event_id:
+          type: string
+          format: uuid
+          description: The `event_id` sent, or the one CDS generated.
+          example: 7a2c4e6f-9b1d-4c3e-8f5a-2d4b6c8e1f39
+        profile_id:
+          type: string
+          format: uuid
+          description: The profile asked for, even when a merged profile was sent.
+          example: 0b5d7f9a-2c4e-4a6b-8d1f-3e5a7c9b1d24
+        status:
+          $ref: '#/components/schemas/DeliveryStatus'
+        skip_reason:
+          allOf:
+            - $ref: '#/components/schemas/DeliverySkipReason'
+          description: Present only with `SKIPPED`.
+        http_status:
+          type: integer
+          description: The HTTP status the destination answered with. Present only when it answered.
+          example: 200
+        error:
+          type: string
+          maxLength: 1024
+          description: |
+            Present only with `FAILED`: a short reason, such as a timeout or a refused
+            connection. Never a secret or the body of the answer.
+          example: The destination did not answer within 5000 ms.
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+          example: '2026-12-11T10:00:00Z'
+
+    DeliveryList:
+      type: object
+      description: The response of `GET /destinations/{destinationId}/deliveries`.
+      required:
+        - pagination
+        - deliveries
+      properties:
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+        deliveries:
+          type: array
+          description: The deliveries of the page, newest first.
+          items:
+            $ref: '#/components/schemas/Delivery'
+
+    DestinationTestResult:
+      type: object
+      description: The result of `POST /destinations/{destinationId}/test`. It is not stored.
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - SUCCESS
+            - FAILED
+          description: '`SUCCESS` when the destination answered with a 2xx, otherwise `FAILED`.'
+          example: SUCCESS
+        http_status:
+          type: integer
+          description: The HTTP status the destination answered with. Present only when it answered.
+          example: 200
+        error:
+          type: string
+          maxLength: 1024
+          description: |
+            Present only with `FAILED`: a short reason, such as a timeout or a refused
+            connection. Never a secret.
+          example: The destination answered with HTTP 401.
+
     ConsentCategoryRequest:
       type: object
       required:
@@ -3552,6 +5173,9 @@ components:
           enum: [profiling, personalization, destination]
         destinations:
           type: array
+          description: |
+            For a category whose `purpose` is `destination`: the `destination_id`s of the
+            destinations it allows data to be sent to.
           items:
             type: string
         attributes:
@@ -3582,6 +5206,9 @@ components:
           enum: [profiling, personalization, destination]
         destinations:
           type: array
+          description: |
+            For a category whose `purpose` is `destination`: the `destination_id`s of the
+            destinations it allows data to be sent to.
           items:
             type: string
         attributes:
