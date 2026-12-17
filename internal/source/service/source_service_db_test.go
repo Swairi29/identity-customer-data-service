@@ -187,12 +187,12 @@ func TestAddSourceWithPermissions(t *testing.T) {
 
 	created, err := env.svc.AddSource(env.ctx, env.org, decode(t, `{"name": "n", "type": "WEBHOOK",
 		"description": "d", "permissions": [
-		{"attribute": "traits.tier", "read": true, "write": true},
-		{"attribute": "traits.age", "read": true, "write": false}]}`))
+		{"attribute": "traits.tier"},
+		{"attribute": "traits.age"}]}`))
 	require.NoError(t, err)
 	assert.Equal(t, []model.SourcePermission{
-		{Attribute: "traits.age", Read: true},
-		{Attribute: "traits.tier", Read: true, Write: true},
+		{Attribute: "traits.age"},
+		{Attribute: "traits.tier"},
 	}, created.Permissions, "sorted")
 
 	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)
@@ -205,7 +205,7 @@ func TestAddSourceWithPermissions(t *testing.T) {
 func TestAddSourceRefusesABadPermission(t *testing.T) {
 	env := newSourceEnv(t)
 	bad := `{"name": "Mobile App", "type": "WEBHOOK", "description": "d",
-		"permissions": [{"attribute": "traits.age", "read": true, "write": false}]}`
+		"permissions": [{"attribute": "traits.age"}]}`
 
 	_, err := env.svc.AddSource(env.ctx, env.org, decode(t, bad))
 	requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourcePermission.Code)
@@ -364,7 +364,7 @@ func TestPatchSourcePermissions(t *testing.T) {
 	env.addAttribute(t, constants.Traits, "traits.age", "")
 	created, err := env.svc.AddSource(env.ctx, env.org,
 		decode(t, `{"name": "Mobile App", "type": "APPLICATION", "description": "d",
-			"permissions": [{"attribute": "traits.tier", "read": true, "write": true}]}`))
+			"permissions": [{"attribute": "traits.tier"}]}`))
 	require.NoError(t, err)
 
 	updated, err := env.patch(t, env.org, created.SourceID, `{"name": "Mobile App v2"}`)
@@ -372,9 +372,9 @@ func TestPatchSourcePermissions(t *testing.T) {
 	assert.Equal(t, created.Permissions, updated.Permissions, "a patch without permissions leaves them")
 
 	updated, err = env.patch(t, env.org, created.SourceID,
-		`{"permissions": [{"attribute": "traits.age", "read": true, "write": false}]}`)
+		`{"permissions": [{"attribute": "traits.age"}]}`)
 	require.NoError(t, err)
-	assert.Equal(t, []model.SourcePermission{{Attribute: "traits.age", Read: true}}, updated.Permissions,
+	assert.Equal(t, []model.SourcePermission{{Attribute: "traits.age"}}, updated.Permissions,
 		"the list replaces the old one")
 	assert.Equal(t, "Mobile App v2", updated.Name, "a field not sent is kept")
 	time.Sleep(2 * time.Millisecond)
@@ -435,7 +435,7 @@ func TestPatchSourceRefusesAnInvalidBody(t *testing.T) {
 	}
 	// traits.tier is not in the schema: the name sent with it is not changed either.
 	_, err = env.patch(t, env.org, created.SourceID,
-		`{"name": "Changed", "permissions": [{"attribute": "traits.tier", "read": true, "write": false}]}`)
+		`{"name": "Changed", "permissions": [{"attribute": "traits.tier"}]}`)
 	requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourcePermission.Code)
 
 	got, err := env.svc.GetSource(env.ctx, env.org, created.SourceID)
@@ -552,8 +552,7 @@ func TestChildOrganizationAPIKeys(t *testing.T) {
 	assert.Equal(t, 1, env.count(t, "source_api_keys"), "the parent's key is untouched")
 }
 
-// addAttribute stores a readWrite attribute of the profile schema of the organization and returns its ID. The
-// mutability rules are tested on their own, in TestCheckGrant.
+// addAttribute stores a readWrite attribute of the profile schema of the organization and returns its ID.
 func (e *sourceEnv) addAttribute(t *testing.T, scope, name, app string) string {
 	t.Helper()
 	attributeID := uuid.New().String()
@@ -565,11 +564,26 @@ func (e *sourceEnv) addAttribute(t *testing.T, scope, name, app string) string {
 	return attributeID
 }
 
+// setMutability changes the mutability of a schema attribute, as a schema update does.
+func (e *sourceEnv) setMutability(t *testing.T, attributeID, mutability string) {
+	t.Helper()
+	_, err := e.db.Exec(`UPDATE profile_schema SET mutability = $1 WHERE attribute_id = $2`, mutability, attributeID)
+	require.NoError(t, err)
+}
+
 // permissions builds a permission list from JSON, as the handler does.
 func permissions(t *testing.T, list string) model.SourcePermissionList {
 	t.Helper()
 	var req model.SourcePermissionList
 	require.NoError(t, json.Unmarshal([]byte(`{"permissions": `+list+`}`), &req))
+	return req
+}
+
+// permissionPatch builds the body of a permissions patch from JSON, as the handler does.
+func permissionPatch(t *testing.T, body string) model.SourcePermissionPatch {
+	t.Helper()
+	var req model.SourcePermissionPatch
+	require.NoError(t, json.Unmarshal([]byte(body), &req))
 	return req
 }
 
@@ -581,21 +595,17 @@ func TestSourcePermissions(t *testing.T) {
 	require.NoError(t, err)
 	env.addAttribute(t, constants.Traits, "traits.tier", "")
 	env.addAttribute(t, constants.Traits, "traits.age", "")
-	env.addAttribute(t, constants.IdentityAttributes, "identity_attributes.email", "")
 	mobileTheme := env.addAttribute(t, constants.ApplicationData, "application_data.theme", "mobile_app")
 	env.addAttribute(t, constants.ApplicationData, "application_data.theme", "web_app")
 
 	stored, err := env.svc.PutSourcePermissions(env.ctx, env.org, created.SourceID, permissions(t, `[
-		{"attribute": "traits.tier", "read": true, "write": true},
-		{"attribute": "identity_attributes.email", "read": true, "write": false},
-		{"attribute": "application_data.mobile_app.theme", "read": true, "write": true},
-		{"attribute": "traits.age", "read": false, "write": false}]`))
+		{"attribute": "traits.tier"},
+		{"attribute": "application_data.mobile_app.theme"}]`))
 	require.NoError(t, err)
 	assert.Equal(t, []model.SourcePermission{
-		{Attribute: "application_data.mobile_app.theme", Read: true, Write: true},
-		{Attribute: "identity_attributes.email", Read: true},
-		{Attribute: "traits.tier", Read: true, Write: true},
-	}, stored.Permissions, "sorted; the all-false entry is not stored")
+		{Attribute: "application_data.mobile_app.theme"},
+		{Attribute: "traits.tier"},
+	}, stored.Permissions, "sorted")
 	var n int
 	require.NoError(t, env.db.QueryRow(`SELECT COUNT(*) FROM source_attribute_permissions
 		WHERE attribute_id = ?`, mobileTheme).Scan(&n))
@@ -605,15 +615,14 @@ func TestSourcePermissions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, stored, got)
 
-	patched, err := env.svc.PatchSourcePermissions(env.ctx, env.org, created.SourceID, permissions(t, `[
-		{"attribute": "application_data.mobile_app.theme", "read": false, "write": false},
-		{"attribute": "traits.not_in_schema", "read": false, "write": false},
-		{"attribute": "traits.tier", "read": true, "write": false}]`))
-	require.NoError(t, err, "a patch may remove an attribute that is not in the schema")
+	patched, err := env.svc.PatchSourcePermissions(env.ctx, env.org, created.SourceID, permissionPatch(t, `{
+		"add": [{"attribute": "traits.age"}, {"attribute": "traits.tier"}],
+		"remove": [{"attribute": "application_data.mobile_app.theme"}, {"attribute": "traits.not_in_schema"}]}`))
+	require.NoError(t, err, "adding a stored attribute or removing one not in the schema is not an error")
 	assert.Equal(t, []model.SourcePermission{
-		{Attribute: "identity_attributes.email", Read: true},
-		{Attribute: "traits.tier", Read: true},
-	}, patched.Permissions, "theme removed, tier changed, email kept")
+		{Attribute: "traits.age"},
+		{Attribute: "traits.tier"},
+	}, patched.Permissions, "age added, theme removed, tier kept")
 
 	emptied, err := env.svc.PutSourcePermissions(env.ctx, env.org, created.SourceID, permissions(t, `[]`))
 	require.NoError(t, err)
@@ -625,28 +634,29 @@ func TestSourcePermissionsRefused(t *testing.T) {
 	created, err := env.svc.AddSource(env.ctx, env.org, validRequest())
 	require.NoError(t, err)
 	env.addAttribute(t, constants.Traits, "traits.tier", "")
+	env.setMutability(t, env.addAttribute(t, constants.Traits, "traits.created", ""), constants.MutabilityReadOnly)
+	env.addAttribute(t, constants.IdentityAttributes, "identity_attributes.email", "")
 	env.addAttribute(t, constants.ApplicationData, "application_data.theme", "mobile_app")
-	invalid := errors2.InvalidSourcePermission.Code
 
-	for name, tc := range map[string]struct {
-		list, code, want string
-	}{
-		"not in the schema": {`[{"attribute": "traits.age", "read": true, "write": false}]`, invalid,
-			"not in the profile schema"},
-		"not in the schema, all false": {`[{"attribute": "traits.loyalty_teir", "read": false, "write": false}]`,
-			invalid, "not in the profile schema"},
-		"another application": {`[{"attribute": "application_data.web_app.theme", "read": true, "write": false}]`,
-			invalid, "not in the profile schema"},
-		"repeated": {`[{"attribute": "traits.tier", "read": true, "write": false},
-			{"attribute": "traits.tier", "read": true, "write": true}]`, invalid, "more than once"},
+	for name, tc := range map[string]struct{ list, want string }{
+		"not in the schema":   {`[{"attribute": "traits.age"}]`, "not in the profile schema"},
+		"another application": {`[{"attribute": "application_data.web_app.theme"}]`, "not in the profile schema"},
+		"repeated":            {`[{"attribute": "traits.tier"}, {"attribute": "traits.tier"}]`, "more than once"},
+		"identity attribute":  {`[{"attribute": "identity_attributes.email"}]`, "identity attribute"},
+		"readOnly attribute":  {`[{"attribute": "traits.created"}]`, "readOnly"},
 	} {
 		_, err := env.svc.PutSourcePermissions(env.ctx, env.org, created.SourceID, permissions(t, tc.list))
-		assert.Contains(t, requireClientError(t, err, http.StatusBadRequest, tc.code), tc.want, name)
+		assert.Contains(t, requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourcePermission.Code),
+			tc.want, name)
 	}
+	_, err = env.svc.PatchSourcePermissions(env.ctx, env.org, created.SourceID, permissionPatch(t,
+		`{"add": [{"attribute": "traits.tier"}], "remove": [{"attribute": "traits.tier"}]}`))
+	assert.Contains(t, requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourcePermission.Code),
+		"more than once", "an attribute in both add and remove")
 
 	_, err = env.svc.PutSourcePermissions(env.ctx, env.org, created.SourceID, model.SourcePermissionList{})
 	requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourceRequest.Code)
-	_, err = env.svc.PatchSourcePermissions(env.ctx, env.org, created.SourceID, permissions(t, `[]`))
+	_, err = env.svc.PatchSourcePermissions(env.ctx, env.org, created.SourceID, permissionPatch(t, `{"add": []}`))
 	requireClientError(t, err, http.StatusBadRequest, errors2.InvalidSourceRequest.Code)
 	assert.Zero(t, env.count(t, "source_attribute_permissions"), "nothing stored")
 
@@ -656,7 +666,7 @@ func TestSourcePermissionsRefused(t *testing.T) {
 	_, err = env.svc.PutSourcePermissions(env.ctx, env.org, unknown, permissions(t, `[]`))
 	requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
 	_, err = env.svc.PatchSourcePermissions(env.ctx, env.org, unknown,
-		permissions(t, `[{"attribute": "traits.tier", "read": false, "write": false}]`))
+		permissionPatch(t, `{"remove": [{"attribute": "traits.tier"}]}`))
 	requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)
 }
 
@@ -669,7 +679,7 @@ func TestChildOrganizationPermissions(t *testing.T) {
 	_, err = env.svc.PutSourcePermissions(env.ctx, child, created.SourceID, permissions(t, `[]`))
 	requireClientError(t, err, http.StatusForbidden, errors2.SubOrgWriteNotAllowed.Code)
 	_, err = env.svc.PatchSourcePermissions(env.ctx, child, created.SourceID,
-		permissions(t, `[{"attribute": "traits.tier", "read": false, "write": false}]`))
+		permissionPatch(t, `{"remove": [{"attribute": "traits.tier"}]}`))
 	requireClientError(t, err, http.StatusForbidden, errors2.SubOrgWriteNotAllowed.Code)
 	_, err = env.svc.GetSourcePermissions(env.ctx, child, created.SourceID)
 	requireClientError(t, err, http.StatusNotFound, errors2.SourceNotFound.Code)

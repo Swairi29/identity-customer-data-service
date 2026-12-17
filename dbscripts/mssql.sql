@@ -368,7 +368,7 @@ CREATE TABLE dbo.source_api_keys
 CREATE INDEX idx_source_api_keys_source_id ON dbo.source_api_keys (source_id);
 END;
 
--- What a source may read and write, one row per top-level schema attribute. An attribute without a row is
+-- The attributes a source may write, one row per top-level schema attribute. An attribute without a row is
 -- denied. A row goes with its source, and with its schema attribute when that is deleted.
 -- The attribute's path is not stored: a read takes its name and mutability from the schema attribute, so a
 -- rename or a mutability change of the attribute shows at once.
@@ -379,8 +379,6 @@ CREATE TABLE dbo.source_attribute_permissions
     source_id    NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES dbo.sources (source_id) ON DELETE CASCADE,
     attribute_id NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES dbo.profile_schema (attribute_id) ON DELETE CASCADE,
     org_id       NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
-    can_read     BIT NOT NULL,
-    can_write    BIT NOT NULL,
     PRIMARY KEY (source_id, attribute_id)
 );
 -- A schema attribute delete finds the permissions of the attribute through this index, not by scanning the table.

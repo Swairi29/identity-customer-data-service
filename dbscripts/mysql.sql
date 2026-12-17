@@ -338,7 +338,7 @@ CREATE TABLE IF NOT EXISTS source_api_keys
     INDEX idx_source_api_keys_source_id (source_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
--- What a source may read and write, one row per top-level schema attribute. An attribute without a row is
+-- The attributes a source may write, one row per top-level schema attribute. An attribute without a row is
 -- denied. A row goes with its source, and with its schema attribute when that is deleted.
 -- The attribute's path is not stored: a read takes its name and mutability from the schema attribute, so a
 -- rename or a mutability change of the attribute shows at once.
@@ -347,8 +347,6 @@ CREATE TABLE IF NOT EXISTS source_attribute_permissions
     source_id    VARCHAR(36)  NOT NULL,
     attribute_id VARCHAR(255) NOT NULL,
     org_id       VARCHAR(255) NOT NULL,
-    can_read     BOOLEAN      NOT NULL,
-    can_write    BOOLEAN      NOT NULL,
     PRIMARY KEY (source_id, attribute_id),
     CONSTRAINT fk_source_permissions_source
         FOREIGN KEY (source_id) REFERENCES sources (source_id) ON DELETE CASCADE,

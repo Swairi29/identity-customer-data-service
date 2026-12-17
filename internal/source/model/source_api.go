@@ -57,13 +57,11 @@ func (p SourcePatch) IsEmpty() bool {
 	return !p.Name.Set && !p.Description.Set && !p.IconURL.Set && !p.Permissions.Set
 }
 
-// SourcePermission is what a source may do with one top-level attribute of the profile schema. It is used in
-// requests and responses.
+// SourcePermission is one top-level attribute of the profile schema that a source may write: being listed is the
+// permission, so there is no read or write. It is used in requests and responses.
 type SourcePermission struct {
 	// Attribute is the full path, such as traits.loyalty_tier or application_data.mobile_app.theme.
 	Attribute string `json:"attribute"`
-	Read      bool   `json:"read"`
-	Write     bool   `json:"write"`
 }
 
 // SortPermissions sorts a permission list by attribute, comparing bytes, so a list is in the same order on every
@@ -74,45 +72,48 @@ func SortPermissions(permissions []SourcePermission) {
 	})
 }
 
-// MissingPermissionField is the error of a permission entry that leaves out attribute, read or write, or sends one
-// as null. The contract makes all three required, and a bool left out would otherwise read as false.
+// MissingPermissionField is the error of a permission entry that leaves out attribute or sends it as null. The
+// contract makes it required, and a string left out would otherwise read as "".
 type MissingPermissionField struct {
 	Field string
 }
 
 func (e *MissingPermissionField) Error() string {
-	return fmt.Sprintf("Each permission must have attribute, read and write; '%s' is missing.", e.Field)
+	return fmt.Sprintf("Each permission must have '%s'.", e.Field)
 }
 
-// UnmarshalJSON reads a permission entry and refuses one that is missing a field. It refuses an unknown field
-// itself, because the DisallowUnknownFields of the decoder of the whole body does not reach a type with its own
-// UnmarshalJSON.
+// UnmarshalJSON reads a permission entry and refuses one without attribute. It refuses an unknown field itself,
+// such as the read and write of the old format, because the DisallowUnknownFields of the decoder of the whole body
+// does not reach a type with its own UnmarshalJSON.
 func (p *SourcePermission) UnmarshalJSON(data []byte) error {
 	var fields struct {
 		Attribute *string `json:"attribute"`
-		Read      *bool   `json:"read"`
-		Write     *bool   `json:"write"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&fields); err != nil {
 		return err
 	}
-	switch {
-	case fields.Attribute == nil:
+	if fields.Attribute == nil {
 		return &MissingPermissionField{Field: "attribute"}
-	case fields.Read == nil:
-		return &MissingPermissionField{Field: "read"}
-	case fields.Write == nil:
-		return &MissingPermissionField{Field: "write"}
 	}
-	*p = SourcePermission{Attribute: *fields.Attribute, Read: *fields.Read, Write: *fields.Write}
+	*p = SourcePermission{Attribute: *fields.Attribute}
 	return nil
 }
 
-// SourcePermissionList is the body and the response of /sources/{sourceId}/permissions.
+// SourcePermissionList is the body of PUT and the response of /sources/{sourceId}/permissions.
 type SourcePermissionList struct {
 	Permissions []SourcePermission `json:"permissions"`
+}
+
+// SourcePermissionPatch is the body of PATCH /sources/{sourceId}/permissions. The fields are Optional so that the
+// service can tell a list left out from one sent as null or empty: at least one must be sent, neither null nor
+// empty.
+type SourcePermissionPatch struct {
+	// Add lists the attributes to add.
+	Add Optional[[]SourcePermission] `json:"add"`
+	// Remove lists the attributes to remove. An entry needs only a valid path.
+	Remove Optional[[]SourcePermission] `json:"remove"`
 }
 
 // Source is an item of GET /sources. icon_url is left out when the source has none.
@@ -166,4 +167,23 @@ type SourceAPIKeyEntry struct {
 // SourceAPIKeyList is the response of POST and GET /sources/rotate-key, the latest key first.
 type SourceAPIKeyList struct {
 	APIKeys []SourceAPIKeyEntry `json:"api_keys"`
+}
+
+// SourceTemplate is an item of GET /templates/sources: one source type, for a console to offer when an admin adds
+// a source.
+type SourceTemplate struct {
+	Type        SourceType `json:"type"`
+	DisplayName string     `json:"display_name"`
+	Description string     `json:"description"`
+}
+
+// SourceTemplates returns the templates, one per source type, in the order of the contract. They are fixed in CDS:
+// the same for every organization. A new slice is returned on every call, so a caller cannot change them.
+func SourceTemplates() []SourceTemplate {
+	return []SourceTemplate{
+		{Type: TypeWebhook, DisplayName: "Webhook",
+			Description: "A system that pushes data over HTTP, such as a CRM."},
+		{Type: TypeApplication, DisplayName: "Application",
+			Description: "A web or mobile app of the organization."},
+	}
 }

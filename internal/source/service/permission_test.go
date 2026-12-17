@@ -38,32 +38,41 @@ func TestSplitAttributePath(t *testing.T) {
 	assert.Equal(t, []string{constants.Traits, "traits.loyalty_tier", ""}, []string{scope, name, app})
 }
 
-func TestCheckGrant(t *testing.T) {
-	tests := []struct {
-		name        string
-		scope       string
-		mutability  string
-		read, write bool
-		valid       bool
-	}{
-		{"read and write", constants.Traits, constants.MutabilityReadWrite, true, true, true},
-		{"read only", constants.IdentityAttributes, constants.MutabilityReadWrite, true, false, true},
-		{"write without read", constants.Traits, constants.MutabilityReadWrite, false, true, false},
-		{"write on an identity attribute", constants.IdentityAttributes, constants.MutabilityReadWrite, true, true,
-			false},
-		{"write on a readOnly attribute", constants.Traits, constants.MutabilityReadOnly, true, true, false},
-		{"write without read on writeOnly", constants.Traits, constants.MutabilityWriteOnly, false, true, true},
-		{"read on writeOnly", constants.Traits, constants.MutabilityWriteOnly, true, true, false},
+func TestIdentityAttributesCannotBeListed(t *testing.T) {
+	// Refused from the path alone, before the schema is read.
+	_, err := resolvePermissions(t.Context(), "org-1",
+		[]model.SourcePermission{{Attribute: "identity_attributes.email"}})
+	assert.True(t, utils.HasClientErrorCode(err, errors2.InvalidSourcePermission.Code), err)
+}
+
+func TestCheckPath(t *testing.T) {
+	r := newPermissionResolver("org-1")
+	assert.NoError(t, r.checkPath("traits.tier"))
+	for _, path := range []string{"traits.tier", "traits.address.city", "profile.tier"} {
+		err := r.checkPath(path)
+		assert.True(t, utils.HasClientErrorCode(err, errors2.InvalidSourcePermission.Code), path)
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			err := checkGrant(model.SourcePermission{Attribute: "traits.x", Read: tc.read, Write: tc.write},
-				tc.scope, tc.mutability)
-			if tc.valid {
-				assert.NoError(t, err)
-				return
-			}
-			assert.True(t, utils.HasClientErrorCode(err, errors2.InvalidSourcePermission.Code), err)
-		})
+}
+
+func TestValidatePermissionPatch(t *testing.T) {
+	list := func(paths ...string) model.Optional[[]model.SourcePermission] {
+		permissions := make([]model.SourcePermission, 0, len(paths))
+		for _, path := range paths {
+			permissions = append(permissions, model.SourcePermission{Attribute: path})
+		}
+		return model.Optional[[]model.SourcePermission]{Set: true, Value: permissions}
+	}
+	null := model.Optional[[]model.SourcePermission]{Set: true, Null: true}
+
+	assert.NoError(t, validatePermissionPatch(model.SourcePermissionPatch{Add: list("traits.a")}))
+	assert.NoError(t, validatePermissionPatch(model.SourcePermissionPatch{Add: list("traits.a"),
+		Remove: list("traits.b")}))
+	for name, req := range map[string]model.SourcePermissionPatch{
+		"neither list": {},
+		"null add":     {Add: null},
+		"empty remove": {Add: list("traits.a"), Remove: list()},
+	} {
+		err := validatePermissionPatch(req)
+		assert.True(t, utils.HasClientErrorCode(err, errors2.InvalidSourceRequest.Code), name)
 	}
 }

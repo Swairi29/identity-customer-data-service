@@ -38,8 +38,7 @@ var GetSource = newQuery("CDS-SRC-03",
 // scope and mutability of each schema attribute as the schema holds them now, so the store builds the path and
 // applies the write rules from the current attribute.
 var GetSourcePermissions = newQuery("CDS-SRC-04",
-	`SELECT p.attribute_id, p.can_read, p.can_write, s.attribute_name, s.application_identifier, s.scope,
-	s.mutability
+	`SELECT p.attribute_id, s.attribute_name, s.application_identifier, s.scope, s.mutability
 	FROM source_attribute_permissions p JOIN profile_schema s ON s.attribute_id = p.attribute_id
 	WHERE p.source_id = $1 AND p.org_id = $2`)
 
@@ -107,10 +106,10 @@ var LockSourceAPIKeys = newQuery("CDS-SRC-17",
 	FOR UPDATE`,
 	`SELECT key_id FROM source_api_keys WHERE source_id = $1 AND org_id = $2 ORDER BY created_at DESC, key_id`)
 
-// InsertSourcePermissions stores what a source may do with some attributes. The %s is the VALUES list, five
-// parameters a row: source_id, attribute_id, org_id, can_read, can_write.
+// InsertSourcePermissions stores the attributes a source may write. The %s is the VALUES list, three parameters a
+// row: source_id, attribute_id, org_id.
 var InsertSourcePermissions = newQuery("CDS-SRC-18",
-	`INSERT INTO source_attribute_permissions (source_id, attribute_id, org_id, can_read, can_write) VALUES %s`)
+	`INSERT INTO source_attribute_permissions (source_id, attribute_id, org_id) VALUES %s`)
 
 // DeleteSourcePermissionsOn deletes the permissions of a source on some schema attributes. $1 is the source; the
 // %s is the IN list of attribute IDs, from $2.

@@ -28,21 +28,30 @@ import (
 
 // The JSON shapes of the responses are checked on real responses, in the handler tests.
 
-func TestSourcePermissionNeedsEveryField(t *testing.T) {
+func TestSourcePermissionNeedsAttribute(t *testing.T) {
 	var p SourcePermission
-	require.NoError(t, json.Unmarshal([]byte(`{"attribute":"traits.tier","read":true,"write":false}`), &p))
-	assert.Equal(t, SourcePermission{Attribute: "traits.tier", Read: true}, p)
+	require.NoError(t, json.Unmarshal([]byte(`{"attribute":"traits.tier"}`), &p))
+	assert.Equal(t, SourcePermission{Attribute: "traits.tier"}, p)
 
-	for body, field := range map[string]string{
-		`{"read":true,"write":true}`:                           "attribute",
-		`{"attribute":"traits.tier","write":true}`:             "read",
-		`{"attribute":"traits.tier","read":true,"write":null}`: "write",
-	} {
+	for _, body := range []string{`{}`, `{"attribute":null}`} {
 		var missing *MissingPermissionField
 		require.ErrorAs(t, json.Unmarshal([]byte(body), &p), &missing, body)
-		assert.Equal(t, field, missing.Field, body)
+		assert.Equal(t, "attribute", missing.Field, body)
 	}
 
-	err := json.Unmarshal([]byte(`{"attribute":"traits.tier","read":true,"write":true,"note":1}`), &p)
-	assert.EqualError(t, err, `json: unknown field "note"`)
+	// The read and write of the old format are unknown fields now.
+	err := json.Unmarshal([]byte(`{"attribute":"traits.tier","write":true}`), &p)
+	assert.EqualError(t, err, `json: unknown field "write"`)
+}
+
+func TestSourceTemplatesCoverEveryType(t *testing.T) {
+	templates := SourceTemplates()
+	require.Len(t, templates, 2)
+	for _, template := range templates {
+		assert.True(t, template.Type.Valid(), template.Type)
+		assert.NotEmpty(t, template.DisplayName)
+		assert.NotEmpty(t, template.Description)
+	}
+	templates[0].DisplayName = "changed"
+	assert.Equal(t, "Webhook", SourceTemplates()[0].DisplayName, "a caller cannot change the templates")
 }

@@ -53,7 +53,7 @@ type SourceServiceInterface interface {
 	PutSourcePermissions(ctx context.Context, org orgModel.Ref, sourceID string,
 		req model.SourcePermissionList) (*model.SourcePermissionList, error)
 	PatchSourcePermissions(ctx context.Context, org orgModel.Ref, sourceID string,
-		req model.SourcePermissionList) (*model.SourcePermissionList, error)
+		req model.SourcePermissionPatch) (*model.SourcePermissionList, error)
 }
 
 // SourceService is the default implementation.
@@ -85,7 +85,7 @@ func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref,
 	// taken name is a 400: nothing is compared with other sources until the request itself is valid.
 	var permissions permissionChanges
 	if req.Permissions.Set {
-		if permissions, err = resolvePermissions(ctx, org.ID, req.Permissions.Value, replaceList); err != nil {
+		if permissions, err = resolvePermissions(ctx, org.ID, req.Permissions.Value); err != nil {
 			return nil, err
 		}
 	}
@@ -100,7 +100,6 @@ func (s *SourceService) AddSource(ctx context.Context, org orgModel.Ref,
 	source.CreatedAt = createdAt
 	source.UpdatedAt = createdAt
 
-	// Only the grants are stored: an entry with read: false and write: false is not stored.
 	if err := store.AddSource(ctx, source, key, permissions.grants); err != nil {
 		if errors.Is(err, store.ErrNameTaken) {
 			return nil, nameTaken(source.Name)
@@ -165,11 +164,10 @@ func (s *SourceService) PatchSource(ctx context.Context, org orgModel.Ref, sourc
 	if err != nil {
 		return nil, err
 	}
-	// nil leaves the stored permissions; a list, empty or not, replaces them. Only the grants are stored: an
-	// entry with read: false and write: false is not stored, as on POST and PUT.
+	// nil leaves the stored permissions; a list, empty or not, replaces them.
 	var grants *[]store.PermissionRecord
 	if patch.Permissions.Set {
-		resolved, err := resolvePermissions(ctx, org.ID, patch.Permissions.Value, replaceList)
+		resolved, err := resolvePermissions(ctx, org.ID, patch.Permissions.Value)
 		if err != nil {
 			return nil, err
 		}
@@ -328,9 +326,9 @@ func (s *SourceService) GetSourcePermissions(ctx context.Context, org orgModel.R
 }
 
 // PutSourcePermissions replaces every permission of a source of the organization with the list sent, in one
-// transaction, and returns the stored list. A child organization cannot change one. An entry with read: false and
-// write: false grants nothing and is not stored, so an empty list removes every permission. The body is checked
-// before the source is looked up, so a bad body is a 400 even for a source that does not exist.
+// transaction, and returns the stored list. A child organization cannot change one. An empty list removes every
+// permission. The body is checked before the source is looked up, so a bad body is a 400 even for a source that
+// does not exist.
 func (s *SourceService) PutSourcePermissions(ctx context.Context, org orgModel.Ref, sourceID string,
 	req model.SourcePermissionList) (*model.SourcePermissionList, error) {
 	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
@@ -339,7 +337,7 @@ func (s *SourceService) PutSourcePermissions(ctx context.Context, org orgModel.R
 	if req.Permissions == nil {
 		return nil, invalidRequest(permissionsRequired)
 	}
-	changes, err := resolvePermissions(ctx, org.ID, req.Permissions, replaceList)
+	changes, err := resolvePermissions(ctx, org.ID, req.Permissions)
 	if err != nil {
 		return nil, err
 	}
@@ -347,21 +345,19 @@ func (s *SourceService) PutSourcePermissions(ctx context.Context, org orgModel.R
 	return permissionListOf(org, sourceID, stored, err)
 }
 
-// PatchSourcePermissions changes only the attributes sent, in one transaction, and returns the full stored list:
-// an entry that grants something is added or replaces the stored one, and an entry with read: false and
-// write: false removes the attribute. A child organization cannot change one. The list must not be empty.
+// PatchSourcePermissions adds the attributes in add and removes those in remove, in one transaction, and returns
+// the full stored list. The others stay as they are. Adding an attribute the source already has, or removing one it
+// does not have, is not an error. A child organization cannot change one. At least one of add and remove must be
+// sent, and neither null nor empty.
 func (s *SourceService) PatchSourcePermissions(ctx context.Context, org orgModel.Ref, sourceID string,
-	req model.SourcePermissionList) (*model.SourcePermissionList, error) {
+	req model.SourcePermissionPatch) (*model.SourcePermissionList, error) {
 	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
 		return nil, err
 	}
-	if req.Permissions == nil {
-		return nil, invalidRequest(permissionsRequired)
+	if err := validatePermissionPatch(req); err != nil {
+		return nil, err
 	}
-	if len(req.Permissions) == 0 {
-		return nil, invalidRequest(permissionsEmpty)
-	}
-	changes, err := resolvePermissions(ctx, org.ID, req.Permissions, patchList)
+	changes, err := resolvePatch(ctx, org.ID, req.Add.Value, req.Remove.Value)
 	if err != nil {
 		return nil, err
 	}
@@ -448,9 +444,7 @@ func detailsOf(source model.SourceRecord, permissions []model.SourcePermission) 
 func permissionsOf(grants []store.PermissionRecord) []model.SourcePermission {
 	permissions := make([]model.SourcePermission, 0, len(grants))
 	for _, grant := range grants {
-		permissions = append(permissions, model.SourcePermission{
-			Attribute: grant.Attribute, Read: grant.Read, Write: grant.Write,
-		})
+		permissions = append(permissions, model.SourcePermission{Attribute: grant.Attribute})
 	}
 	model.SortPermissions(permissions)
 	return permissions

@@ -63,12 +63,12 @@ func Test_Source(t *testing.T) {
 		// 255 and 1024 two-byte characters: the limits count characters, which NVARCHAR and VARCHAR2(n CHAR) keep.
 		created, err := svc.AddSource(ctx, org, sourceRequest(t, strings.Repeat("é", model.NameMaxLength),
 			strings.Repeat("é", model.DescriptionMaxLength), `[
-			{"attribute": "traits.tier", "read": true, "write": false},
-			{"attribute": "application_data.mobile_app.theme", "read": true, "write": true}]`))
+			{"attribute": "traits.tier"},
+			{"attribute": "application_data.mobile_app.theme"}]`))
 		require.NoError(t, err)
 		assert.Equal(t, []model.SourcePermission{
-			{Attribute: "application_data.mobile_app.theme", Read: true, Write: true},
-			{Attribute: "traits.tier", Read: true},
+			{Attribute: "application_data.mobile_app.theme"},
+			{Attribute: "traits.tier"},
 		}, created.Permissions)
 
 		got, err := svc.GetSource(ctx, org, created.SourceID)
@@ -109,7 +109,7 @@ func Test_Source(t *testing.T) {
 		_, err := svc.AddSource(ctx, org, sourceRequest(t, "Taken", "d", ""))
 		require.NoError(t, err)
 		source, err := svc.AddSource(ctx, org, sourceRequest(t, "Mobile App", "d",
-			`[{"attribute": "traits.tier", "read": true, "write": true}]`))
+			`[{"attribute": "traits.tier"}]`))
 		require.NoError(t, err)
 
 		_, err = svc.PatchSource(ctx, org, source.SourceID, sourcePatch(t, `{"name": "Taken", "permissions": []}`))
@@ -119,16 +119,16 @@ func Test_Source(t *testing.T) {
 		assert.Equal(t, source.SourceDetails, *got, "the rename and the permissions are rolled back together")
 
 		updated, err := svc.PatchSource(ctx, org, source.SourceID,
-			sourcePatch(t, `{"permissions": [{"attribute": "traits.age", "read": true, "write": false}]}`))
+			sourcePatch(t, `{"permissions": [{"attribute": "traits.age"}]}`))
 		require.NoError(t, err)
-		assert.Equal(t, []model.SourcePermission{{Attribute: "traits.age", Read: true}}, updated.Permissions)
+		assert.Equal(t, []model.SourcePermission{{Attribute: "traits.age"}}, updated.Permissions)
 	})
 
 	t.Run("SoftDelete", func(t *testing.T) {
 		org := sourceTestOrg(t)
 		addSourceAttribute(t, org, constants.Traits, "traits.tier", "")
 		source, err := svc.AddSource(ctx, org, sourceRequest(t, "Mobile App", "d",
-			`[{"attribute": "traits.tier", "read": true, "write": false}]`))
+			`[{"attribute": "traits.tier"}]`))
 		require.NoError(t, err)
 
 		require.NoError(t, svc.DeleteSource(ctx, org, source.SourceID))
@@ -150,7 +150,7 @@ func Test_Source(t *testing.T) {
 		webTheme := addSourceAttribute(t, org, constants.ApplicationData, "application_data.theme", "web_app")
 		mobileTheme := addSourceAttribute(t, org, constants.ApplicationData, "application_data.theme", "mobile_app")
 		source, err := svc.AddSource(ctx, org, sourceRequest(t, "Mobile App", "d",
-			`[{"attribute": "application_data.mobile_app.theme", "read": true, "write": true}]`))
+			`[{"attribute": "application_data.mobile_app.theme"}]`))
 		require.NoError(t, err)
 		schema := schemaService.GetProfileSchemaService()
 
@@ -162,25 +162,35 @@ func Test_Source(t *testing.T) {
 			"deleting the attribute removes its permission")
 	})
 
-	// A permission takes its path and its limits from the schema attribute as it is now (#2): after a rename and
-	// a change to readOnly, it shows the new path and no longer grants write.
+	// A permission takes its path and its limits from the schema attribute as it is now (#2): after a rename it
+	// shows the new path, and after a change to readOnly it is left out, as a source cannot write the attribute.
 	t.Run("SchemaAttributeChange", func(t *testing.T) {
 		org := sourceTestOrg(t)
 		theme := addSourceAttribute(t, org, constants.ApplicationData, "application_data.theme", "mobile_app")
 		source, err := svc.AddSource(ctx, org, sourceRequest(t, "Mobile App", "d",
-			`[{"attribute": "application_data.mobile_app.theme", "read": true, "write": true}]`))
+			`[{"attribute": "application_data.mobile_app.theme"}]`))
 		require.NoError(t, err)
 
 		name, app, valueType, merge, mutability := "application_data.color", "web_app", constants.StringDataType,
-			"overwrite", constants.MutabilityReadOnly
-		require.NoError(t, schemaService.GetProfileSchemaService().UpdateProfileSchemaAttributeByID(ctx, org.ID, theme,
-			profileSchemaModel.ProfileSchemaAttributeUpdate{AttributeName: &name, ApplicationIdentifier: &app,
-				ValueType: &valueType, MergeStrategy: &merge, Mutability: &mutability}, constants.ApplicationData))
+			"overwrite", constants.MutabilityReadWrite
+		update := func() {
+			t.Helper()
+			require.NoError(t, schemaService.GetProfileSchemaService().UpdateProfileSchemaAttributeByID(ctx, org.ID,
+				theme, profileSchemaModel.ProfileSchemaAttributeUpdate{AttributeName: &name,
+					ApplicationIdentifier: &app, ValueType: &valueType, MergeStrategy: &merge, Mutability: &mutability},
+				constants.ApplicationData))
+		}
 
+		update()
 		got, err := svc.GetSourcePermissions(ctx, org, source.SourceID)
 		require.NoError(t, err)
-		assert.Equal(t, []model.SourcePermission{{Attribute: "application_data.web_app.color", Read: true}},
-			got.Permissions)
+		assert.Equal(t, []model.SourcePermission{{Attribute: "application_data.web_app.color"}}, got.Permissions)
+
+		mutability = constants.MutabilityReadOnly
+		update()
+		got, err = svc.GetSourcePermissions(ctx, org, source.SourceID)
+		require.NoError(t, err)
+		assert.Empty(t, got.Permissions)
 	})
 
 	t.Run("APIKeys", func(t *testing.T) {
@@ -306,7 +316,7 @@ func Test_Source(t *testing.T) {
 		key := sourceStore.KeyRecord{KeyID: uuid.New().String(), Hash: hash, CreatedAt: now}
 
 		err = sourceStore.AddSource(ctx, source, key, []sourceStore.PermissionRecord{
-			{Attribute: "traits.gone", AttributeID: uuid.New().String(), Read: true}})
+			{Attribute: "traits.gone", AttributeID: uuid.New().String()}})
 		require.Error(t, err)
 		assert.Zero(t, sourceRows(t, "sources", source.SourceID), "no source")
 		assert.Zero(t, sourceRows(t, "source_api_keys", source.SourceID), "no key")

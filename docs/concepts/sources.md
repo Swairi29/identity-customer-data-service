@@ -2,10 +2,10 @@
 
 A **source** is a system that sends customer data to CDD for an organization: a CRM pushing updates over a
 webhook, or one of the organization's web or mobile apps. Registering a source gives it **API keys** to identify
-itself, and **permissions** that say which profile attributes it may read and write.
+itself, and **permissions** that say which profile attributes it may write.
 
 > API keys are issued and stored, but CDD does not check them on incoming data yet. The Sources API is the
-> management side; using the keys and permissions on profile reads and writes comes later.
+> management side; using the keys and permissions on profile writes comes later.
 
 ---
 
@@ -17,6 +17,9 @@ Every source has a `type`, fixed when it is created:
 |---|---|
 | `WEBHOOK` | A system that pushes data over HTTP, such as a CRM |
 | `APPLICATION` | A web or mobile app of the organization |
+
+`GET /templates/sources` returns these types, each with a display name and a description, for a console to offer
+when an admin adds a source.
 
 The identity provider is not a source: it already sends its users to CDD through its own sync endpoints.
 
@@ -48,7 +51,8 @@ All paths are under `/t/{org_handle}/cds/api/v1`.
 | `DELETE /sources/rotate-key/{keyId}` | Delete an API key | `source:update` |
 | `GET /sources/{sourceId}/permissions` | Read the permissions | `source:view` |
 | `PUT /sources/{sourceId}/permissions` | Replace all the permissions | `source:update` |
-| `PATCH /sources/{sourceId}/permissions` | Change only the attributes sent | `source:update` |
+| `PATCH /sources/{sourceId}/permissions` | Add and remove attributes, leaving the others | `source:update` |
+| `GET /templates/sources` | List the source types, for a console | `source:view` |
 
 In a child organization, a request needs the `org:` form of the scope: `org:source:view` to read. Child
 organizations have no write scopes for sources (see [Child organizations](#child-organizations)).
@@ -86,45 +90,58 @@ two-key and one-key rules always hold.
 
 ## Permissions
 
-A permission says what a source may do with one **top-level** attribute of the profile schema:
+A permission names one **top-level** attribute of the profile schema that the source may write: add, change or
+remove. Being listed is the permission; there is no `read` or `write`, because a source only writes.
 
 ```json
 {
   "permissions": [
-    { "attribute": "identity_attributes.email", "read": true, "write": false },
-    { "attribute": "traits.loyalty_tier", "read": true, "write": true },
-    { "attribute": "application_data.mobile_app.theme", "read": true, "write": true }
+    { "attribute": "traits.loyalty_tier" },
+    { "attribute": "traits.preferred_language" },
+    { "attribute": "application_data.mobile_app.theme" }
   ]
 }
 ```
 
-- **Paths.** `identity_attributes.<name>`, `traits.<name>` or `application_data.<application_identifier>.<name>`.
-  A complex attribute such as `traits.address` covers its sub-attributes.
-- **Deny by default.** An attribute not listed can be neither read nor written.
+- **Paths.** `traits.<name>` or `application_data.<application_identifier>.<name>`. A complex attribute such as
+  `traits.address` covers its sub-attributes.
+- **Deny by default.** An attribute not listed cannot be written.
 - **Checked against the schema.** The attribute must exist in the organization's profile schema (its own,
   inherited or shared attributes). Otherwise the request is a 400 (`CDS-18004`) that names the attribute.
-- **Write rules.**
-  - `write` needs `read`, except on a `writeOnly` attribute, which takes no `read`.
-  - Identity attributes and `readOnly` attributes cannot get `write`.
+- **What a source cannot write.** Identity attributes (`identity_attributes.<name>`), which the identity provider
+  manages, and `readOnly` attributes cannot be listed: a 400 (`CDS-18004`). A `writeOnly` attribute can.
+- **Once.** An attribute listed twice is a 400 (`CDS-18004`).
 - **Sorted.** Responses list the permissions sorted by `attribute`.
 - **Schema changes.** A permission is stored against the schema attribute's ID, not its path, and is read with
   the attribute as it is now:
   - after a rename (or a new application identifier), it is returned with the new path;
-  - after a mutability change, it grants only what the attribute allows now: a `readOnly` attribute loses
-    `write`, a `writeOnly` one loses `read`, and a write-only grant on an attribute that is no longer `writeOnly`
-    grants nothing and is left out;
+  - after a change to `readOnly`, it is left out, because the source can no longer write the attribute; it is
+    back if the attribute is made writable again;
   - an attribute renamed to a path a permission cannot be on (a sub-attribute, or a name of another scope) has
     its permission left out.
 
   These changes come from the schema, so they do not change the source's `updated_at`.
 - **Schema deletes.** Deleting a schema attribute also removes every permission on it.
 
-**An entry with `read: false` and `write: false`** grants nothing and is never stored:
+**Changing permissions:**
 
-| Where | What it does |
+| Call | What it does |
 |---|---|
-| `POST /sources`, `PATCH /sources/{sourceId}`, `PUT .../permissions` | The list replaces the stored one. The attribute must still exist in the schema; the entry is then left out |
-| `PATCH .../permissions` | Removes that attribute's permission. If the attribute is already gone from the schema, there is nothing left to remove and nothing happens |
+| `POST /sources`, `PATCH /sources/{sourceId}`, `PUT .../permissions` | The list replaces the stored one; `[]` removes every permission |
+| `PATCH .../permissions` | Adds the attributes in `add` and removes those in `remove`; the others stay |
+
+A permissions patch looks like this:
+
+```json
+{
+  "add": [{ "attribute": "application_data.mobile_app.theme" }],
+  "remove": [{ "attribute": "traits.preferred_language" }]
+}
+```
+
+Send at least one of `add` and `remove`, and neither empty or `null` (400 `CDS-18001`). An attribute may appear
+only once across both lists. Adding an attribute the source already has, or removing one it does not have, is not
+an error. A `remove` entry only needs a valid path, so a permission can be removed even after a schema change.
 
 `POST /sources` and `PATCH /sources/{sourceId}` store the permissions in the same transaction as the source:
 if a permission is refused, nothing is stored.

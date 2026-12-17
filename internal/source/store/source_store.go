@@ -51,14 +51,12 @@ type KeyRecord struct {
 	CreatedAt time.Time
 }
 
-// PermissionRecord is a permission to store: the ID of the schema attribute it is on, whose delete removes the
-// permission, and its grants. Attribute is the path the request sent, for the response; it is not stored, so a
+// PermissionRecord is a permission to store: the ID of the schema attribute the source may write, whose delete
+// removes the permission. Attribute is the path the request sent, for the response; it is not stored, so a
 // rename of the schema attribute never leaves a stale path.
 type PermissionRecord struct {
 	Attribute   string
 	AttributeID string
-	Read        bool
-	Write       bool
 }
 
 // serverError builds the error of a failed statement. The description is for the log; it never holds a key value
@@ -267,10 +265,10 @@ func GetSourcePermissions(ctx context.Context, sourceID, orgID string) ([]model.
 }
 
 // permissionsOf reads the rows of GetSourcePermissions. Each permission takes its path from the schema attribute
-// as it is now, so a renamed attribute shows its new name, and grants only what the attribute allows now (see
-// currentGrants), so a change of its mutability takes effect at once. A permission whose attribute was renamed out
-// of what a permission can be on (a name of another scope, a sub-attribute, or a path over 255 characters) grants
-// nothing and is left out, as the contract allows only such paths. It sorts in Go, not in SQL: the path is built
+// as it is now, so a renamed attribute shows its new name. A permission on an attribute a source can no longer
+// write (see writable) is left out, so a change of its mutability takes effect at once; so is one whose attribute
+// was renamed out of what a permission can be on (a name of another scope, a sub-attribute, or a path over 255
+// characters), as the contract allows only such paths. It sorts in Go, not in SQL: the path is built
 // here, and a database collation can skip "_" and "." when it compares.
 func permissionsOf(results []map[string]interface{}) []model.SourcePermission {
 	permissions := make([]model.SourcePermission, 0, len(results))
@@ -280,12 +278,10 @@ func permissionsOf(results []map[string]interface{}) []model.SourcePermission {
 		if !strings.HasPrefix(name, scope+".") || !model.ValidAttributePath(path) {
 			continue
 		}
-		read, write := currentGrants(rows.Bool(row, "can_read"), rows.Bool(row, "can_write"), scope,
-			rows.String(row, "mutability"))
-		if !read && !write {
+		if !writable(scope, rows.String(row, "mutability")) {
 			continue
 		}
-		permissions = append(permissions, model.SourcePermission{Attribute: path, Read: read, Write: write})
+		permissions = append(permissions, model.SourcePermission{Attribute: path})
 	}
 	model.SortPermissions(permissions)
 	return permissions
@@ -300,19 +296,12 @@ func pathOf(scope, name, app string) string {
 	return name
 }
 
-// currentGrants applies the write rules of a permission to its stored grants, with the schema attribute as it is
-// now. A permission is checked against the rules when it is stored, but the attribute can change after: one made
-// readOnly loses write, one made writeOnly loses read, and write without read is kept only on a writeOnly
-// attribute. The stored row is not changed, so a permission never grants more than its attribute allows now.
-func currentGrants(read, write bool, scope, mutability string) (bool, bool) {
-	if mutability == constants.MutabilityWriteOnly {
-		read = false
-	}
-	if scope == constants.IdentityAttributes || mutability == constants.MutabilityReadOnly ||
-		(!read && mutability != constants.MutabilityWriteOnly) {
-		write = false
-	}
-	return read, write
+// writable reports whether a source can still write a schema attribute as it is now. A permission is checked when
+// it is stored, but the attribute can change after: one made readOnly cannot be written any more. Identity
+// attributes are never writable. The stored row is not changed, so the permission is back if the attribute is
+// made writable again.
+func writable(scope, mutability string) bool {
+	return scope != constants.IdentityAttributes && mutability != constants.MutabilityReadOnly
 }
 
 // ReplaceSourcePermissions replaces every permission of a source of the organization with grants, in one
@@ -329,10 +318,10 @@ func ReplaceSourcePermissions(ctx context.Context, sourceID, orgID string, grant
 }
 
 // PatchSourcePermissions stores grants, removes the permissions on the schema attributes whose IDs are in removes
-// and leaves the
-// others, in one transaction, and sets the source's updated_at. A grant replaces a stored permission on the same
-// attribute. Removing an attribute the source has no permission on is not an error. It returns the stored
-// permissions, sorted; nil when the organization has no source with this ID, and then nothing is changed.
+// and leaves the others, in one transaction, and sets the source's updated_at. A grant replaces a stored
+// permission on the same attribute. Removing an attribute the source has no permission on is not an error. It
+// returns the stored permissions, sorted; nil when the organization has no source with this ID, and then nothing
+// is changed.
 func PatchSourcePermissions(ctx context.Context, sourceID, orgID string, grants []PermissionRecord, removes []string,
 	updatedAt time.Time) ([]model.SourcePermission, error) {
 	return changePermissions(ctx, sourceID, orgID, updatedAt, func(tx *dbmodel.Tx) error {
@@ -392,13 +381,13 @@ const permissionBatchSize = 500
 // insertPermissions stores the grants of a source inside a transaction, a batch per statement. A schema attribute
 // deleted after it was checked fails its foreign key here, and the whole transaction is rolled back.
 func insertPermissions(ctx context.Context, tx *dbmodel.Tx, sourceID, orgID string, grants []PermissionRecord) error {
-	batchSize := min(permissionBatchSize, database.MaxRowsPerStatement(tx.DBType(), 5))
+	batchSize := min(permissionBatchSize, database.MaxRowsPerStatement(tx.DBType(), 3))
 	for batch := range slices.Chunk(grants, batchSize) {
 		values := make([]string, len(batch))
-		args := make([]interface{}, 0, 5*len(batch))
+		args := make([]interface{}, 0, 3*len(batch))
 		for i, grant := range batch {
-			values[i] = fmt.Sprintf("($%d, $%d, $%d, $%d, $%d)", 5*i+1, 5*i+2, 5*i+3, 5*i+4, 5*i+5)
-			args = append(args, sourceID, grant.AttributeID, orgID, grant.Read, grant.Write)
+			values[i] = fmt.Sprintf("($%d, $%d, $%d)", 3*i+1, 3*i+2, 3*i+3)
+			args = append(args, sourceID, grant.AttributeID, orgID)
 		}
 		query := scripts.InsertSourcePermissions.Format(strings.Join(values, ", "))
 		if _, err := tx.ExecContext(ctx, query, args...); err != nil {

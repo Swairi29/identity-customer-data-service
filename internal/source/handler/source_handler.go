@@ -244,19 +244,29 @@ func (h *SourceHandler) GetSourcePermissions(w http.ResponseWriter, r *http.Requ
 
 // PutSourcePermissions handles PUT /sources/{sourceId}/permissions. It answers 200 with the stored list.
 func (h *SourceHandler) PutSourcePermissions(w http.ResponseWriter, r *http.Request) {
-	h.changePermissions(w, r, provider.NewSourceProvider().GetSourceService().PutSourcePermissions)
+	changePermissions(w, r, provider.NewSourceProvider().GetSourceService().PutSourcePermissions)
 }
 
 // PatchSourcePermissions handles PATCH /sources/{sourceId}/permissions. It answers 200 with the full stored list.
 func (h *SourceHandler) PatchSourcePermissions(w http.ResponseWriter, r *http.Request) {
-	h.changePermissions(w, r, provider.NewSourceProvider().GetSourceService().PatchSourcePermissions)
+	changePermissions(w, r, provider.NewSourceProvider().GetSourceService().PatchSourcePermissions)
+}
+
+// GetSourceTemplates handles GET /templates/sources. It answers 200 with the source templates, one per source
+// type. They are the same for every organization, but the call is checked like the other source reads.
+func (h *SourceHandler) GetSourceTemplates(w http.ResponseWriter, r *http.Request) {
+	if _, ok := organizationOf(w, r, "source:view"); !ok {
+		return
+	}
+	utils.RespondJSON(w, http.StatusOK, model.SourceTemplates(), "source")
 }
 
 // changePermissions runs what PUT and PATCH of the permissions share: the checks, the body, and change, which is
-// the service method of the one or the other.
-func (h *SourceHandler) changePermissions(w http.ResponseWriter, r *http.Request,
+// the service method of the one or the other. Body is the body type of that method: the list of PUT, or the add
+// and remove lists of PATCH.
+func changePermissions[Body any](w http.ResponseWriter, r *http.Request,
 	change func(ctx context.Context, org orgModel.Ref, sourceID string,
-		req model.SourcePermissionList) (*model.SourcePermissionList, error)) {
+		req Body) (*model.SourcePermissionList, error)) {
 	org, ok := organizationOf(w, r, "source:update")
 	if !ok {
 		return
@@ -267,7 +277,7 @@ func (h *SourceHandler) changePermissions(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	var req model.SourcePermissionList
+	var req Body
 	if !decodeBody(w, r, &req) {
 		return
 	}

@@ -19,6 +19,7 @@
 package service
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -65,7 +66,9 @@ const (
 // The descriptions of the 400s of a /sources/{sourceId}/permissions body.
 const (
 	permissionsRequired = "The body must have a permissions list."
-	permissionsEmpty    = "The permissions list must have at least one entry."
+	patchRequired       = "The body must have an add list, a remove list, or both."
+	patchListNull       = "The %s list must be a list, not null."
+	patchListEmpty      = "The %s list must have at least one entry."
 )
 
 // invalidRequest is the 400 of a body that breaks the contract. The description names the field.
@@ -173,4 +176,27 @@ func validatePatch(patch model.SourcePatch) (sourceChanges, error) {
 		return changes, err
 	}
 	return changes, nil
+}
+
+// validatePermissionPatch checks the shape of a PATCH /sources/{sourceId}/permissions body: at least one of add and
+// remove, and each that is sent neither null nor empty. The entries are checked by resolvePatch.
+func validatePermissionPatch(req model.SourcePermissionPatch) error {
+	if !req.Add.Set && !req.Remove.Set {
+		return invalidRequest(patchRequired)
+	}
+	for _, list := range []struct {
+		name  string
+		value model.Optional[[]model.SourcePermission]
+	}{{"add", req.Add}, {"remove", req.Remove}} {
+		if !list.value.Set {
+			continue
+		}
+		if list.value.Null {
+			return invalidRequest(fmt.Sprintf(patchListNull, list.name))
+		}
+		if len(list.value.Value) == 0 {
+			return invalidRequest(fmt.Sprintf(patchListEmpty, list.name))
+		}
+	}
+	return nil
 }

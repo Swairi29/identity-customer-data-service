@@ -155,10 +155,10 @@ func TestAddSourceWithPermissions(t *testing.T) {
 
 	recorder := env.call(t, env.h.AddSource, http.MethodPost, env.auth.ValidToken,
 		`{"name":"Mobile App","type":"APPLICATION","description":"d",
-		"permissions":[{"attribute":"traits.tier","read":true,"write":true}]}`, "")
+		"permissions":[{"attribute":"traits.tier"}]}`, "")
 	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
 	assert.Contains(t, recorder.Body.String(),
-		`"permissions":[{"attribute":"traits.tier","read":true,"write":true}]`)
+		`"permissions":[{"attribute":"traits.tier"}]`)
 }
 
 func TestGetSource(t *testing.T) {
@@ -251,12 +251,13 @@ func TestSourceHandlersRefuseWhenCDSIsDisabled(t *testing.T) {
 	putPermissions := env.call(t, env.h.PutSourcePermissions, http.MethodPut, env.auth.ValidToken,
 		`{"permissions":[]}`, "3f6c2a1e-0000-4000-8000-000000000000")
 	patchPermissions := env.call(t, env.h.PatchSourcePermissions, http.MethodPatch, env.auth.ValidToken,
-		`{"permissions":[]}`, "3f6c2a1e-0000-4000-8000-000000000000")
+		`{"remove":[{"attribute":"traits.tier"}]}`, "3f6c2a1e-0000-4000-8000-000000000000")
+	templates := env.call(t, env.h.GetSourceTemplates, http.MethodGet, env.auth.ValidToken, "", "")
 
 	for name, recorder := range map[string]*httptest.ResponseRecorder{"add": add, "get": get, "list": list,
 		"delete": remove, "patch": patch, "create key": createKey, "get keys": getKeys, "delete key": deleteKey,
 		"get permissions": getPermissions, "put permissions": putPermissions,
-		"patch permissions": patchPermissions} {
+		"patch permissions": patchPermissions, "templates": templates} {
 		assert.Equal(t, http.StatusBadRequest, recorder.Code, name)
 		assert.Equal(t, "CDS-16001", errorCode(t, recorder), name)
 	}
@@ -281,7 +282,9 @@ func TestSourceHandlersRequireAuthentication(t *testing.T) {
 		{"delete key", env.h.DeleteSourceAPIKey, http.MethodDelete, ""},
 		{"get permissions", env.h.GetSourcePermissions, http.MethodGet, ""},
 		{"put permissions", env.h.PutSourcePermissions, http.MethodPut, `{"permissions":[]}`},
-		{"patch permissions", env.h.PatchSourcePermissions, http.MethodPatch, `{"permissions":[]}`},
+		{"patch permissions", env.h.PatchSourcePermissions, http.MethodPatch,
+			`{"remove":[{"attribute":"traits.tier"}]}`},
+		{"templates", env.h.GetSourceTemplates, http.MethodGet, ""},
 	}
 	for _, tc := range calls {
 		t.Run(tc.name+" without a token", func(t *testing.T) {
@@ -478,12 +481,12 @@ func TestSourcePermissionHandlers(t *testing.T) {
 	env.addTier(t)
 
 	recorder := env.call(t, env.h.PutSourcePermissions, http.MethodPut, env.auth.ValidToken,
-		`{"permissions":[{"attribute":"traits.tier","read":true,"write":true}]}`, created.SourceID)
+		`{"permissions":[{"attribute":"traits.tier"}]}`, created.SourceID)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	assert.JSONEq(t, `{"permissions":[{"attribute":"traits.tier","read":true,"write":true}]}`, recorder.Body.String())
+	assert.JSONEq(t, `{"permissions":[{"attribute":"traits.tier"}]}`, recorder.Body.String())
 
 	recorder = env.call(t, env.h.PatchSourcePermissions, http.MethodPatch, env.auth.ValidToken,
-		`{"permissions":[{"attribute":"traits.tier","read":false,"write":false}]}`, created.SourceID)
+		`{"remove":[{"attribute":"traits.tier"}]}`, created.SourceID)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	assert.JSONEq(t, `{"permissions":[]}`, recorder.Body.String())
 
@@ -492,24 +495,41 @@ func TestSourcePermissionHandlers(t *testing.T) {
 	assert.JSONEq(t, `{"permissions":[]}`, recorder.Body.String())
 }
 
-// TestSourcePermissionHandlersRefuseABadBody checks the body errors the handler owns: a permission without a
-// field, and an unknown field inside a permission.
+// TestSourcePermissionHandlersRefuseABadBody checks the body errors the handler owns: a permission without its
+// attribute, and an unknown field, such as the read and write of the old format.
 func TestSourcePermissionHandlersRefuseABadBody(t *testing.T) {
 	env := newSourceHandlerEnv(t)
 	_, created := env.add(t)
-	for body, want := range map[string]string{
-		`{"permissions":[{"attribute":"traits.tier","read":true}]}`:                    "'write' is missing",
-		`{"permissions":[{"attribute":"traits.tier","read":true,"write":true,"x":1}]}`: `Unknown field "x"`,
+	for _, tc := range []struct {
+		handler    http.HandlerFunc
+		method     string
+		body, want string
+	}{
+		{env.h.PutSourcePermissions, http.MethodPut, `{"permissions":[{}]}`, "must have 'attribute'"},
+		{env.h.PutSourcePermissions, http.MethodPut, `{"permissions":[{"attribute":"traits.tier","write":true}]}`,
+			`Unknown field "write"`},
+		{env.h.PatchSourcePermissions, http.MethodPatch, `{"add":[{"attribute":"traits.tier","read":true}]}`,
+			`Unknown field "read"`},
+		{env.h.PatchSourcePermissions, http.MethodPatch, `{"permissions":[]}`, `Unknown field "permissions"`},
 	} {
-		recorder := env.call(t, env.h.PutSourcePermissions, http.MethodPut, env.auth.ValidToken, body,
-			created.SourceID)
-		assert.Equal(t, http.StatusBadRequest, recorder.Code, body)
+		recorder := env.call(t, tc.handler, tc.method, env.auth.ValidToken, tc.body, created.SourceID)
+		assert.Equal(t, http.StatusBadRequest, recorder.Code, tc.body)
 		var response struct {
 			Code        string `json:"code"`
 			Description string `json:"description"`
 		}
 		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
-		assert.Equal(t, "CDS-18001", response.Code, body)
-		assert.Contains(t, response.Description, want, body)
+		assert.Equal(t, "CDS-18001", response.Code, tc.body)
+		assert.Contains(t, response.Description, tc.want, tc.body)
 	}
+}
+
+func TestGetSourceTemplates(t *testing.T) {
+	env := newSourceHandlerEnv(t)
+	recorder := env.call(t, env.h.GetSourceTemplates, http.MethodGet, env.auth.ValidToken, "", "")
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.JSONEq(t, `[
+		{"type":"WEBHOOK","display_name":"Webhook","description":"A system that pushes data over HTTP, such as a CRM."},
+		{"type":"APPLICATION","display_name":"Application","description":"A web or mobile app of the organization."}
+	]`, recorder.Body.String())
 }
