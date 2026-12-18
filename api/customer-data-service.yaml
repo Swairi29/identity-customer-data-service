@@ -26,7 +26,7 @@ info:
     - Review and resolve the profile merges that identity resolution held back.
     - Manage consent categories and the attributes each category covers.
     - Register and manage the data sources of an organization.
-    - Register and manage the destinations an organization sends profile data to, decide which attributes each may receive, and send a profile to a destination.
+    - Register and manage the destinations an organization sends profile data to, and decide which attributes each may receive.
     - Configure the service for an organization.
     - Share schema attributes and unification rules with child organizations, and select which
       child organizations can use the service.
