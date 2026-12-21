@@ -155,10 +155,10 @@ func TestAddSourceWithPermissions(t *testing.T) {
 
 	recorder := env.call(t, env.h.AddSource, http.MethodPost, env.auth.ValidToken,
 		`{"name":"Mobile App","type":"APPLICATION","description":"d",
-		"permissions":[{"attribute":"traits.tier"}]}`, "")
+		"permissions":["traits.tier"]}`, "")
 	require.Equal(t, http.StatusCreated, recorder.Code, recorder.Body.String())
 	assert.Contains(t, recorder.Body.String(),
-		`"permissions":[{"attribute":"traits.tier"}]`)
+		`"permissions":["traits.tier"]`)
 }
 
 func TestGetSource(t *testing.T) {
@@ -251,13 +251,12 @@ func TestSourceHandlersRefuseWhenCDSIsDisabled(t *testing.T) {
 	putPermissions := env.call(t, env.h.PutSourcePermissions, http.MethodPut, env.auth.ValidToken,
 		`{"permissions":[]}`, "3f6c2a1e-0000-4000-8000-000000000000")
 	patchPermissions := env.call(t, env.h.PatchSourcePermissions, http.MethodPatch, env.auth.ValidToken,
-		`{"remove":[{"attribute":"traits.tier"}]}`, "3f6c2a1e-0000-4000-8000-000000000000")
-	templates := env.call(t, env.h.GetSourceTemplates, http.MethodGet, env.auth.ValidToken, "", "")
+		`{"operations":[{"op":"remove","value":["traits.tier"]}]}`, "3f6c2a1e-0000-4000-8000-000000000000")
 
 	for name, recorder := range map[string]*httptest.ResponseRecorder{"add": add, "get": get, "list": list,
 		"delete": remove, "patch": patch, "create key": createKey, "get keys": getKeys, "delete key": deleteKey,
 		"get permissions": getPermissions, "put permissions": putPermissions,
-		"patch permissions": patchPermissions, "templates": templates} {
+		"patch permissions": patchPermissions} {
 		assert.Equal(t, http.StatusBadRequest, recorder.Code, name)
 		assert.Equal(t, "CDS-16001", errorCode(t, recorder), name)
 	}
@@ -283,8 +282,7 @@ func TestSourceHandlersRequireAuthentication(t *testing.T) {
 		{"get permissions", env.h.GetSourcePermissions, http.MethodGet, ""},
 		{"put permissions", env.h.PutSourcePermissions, http.MethodPut, `{"permissions":[]}`},
 		{"patch permissions", env.h.PatchSourcePermissions, http.MethodPatch,
-			`{"remove":[{"attribute":"traits.tier"}]}`},
-		{"templates", env.h.GetSourceTemplates, http.MethodGet, ""},
+			`{"operations":[{"op":"remove","value":["traits.tier"]}]}`},
 	}
 	for _, tc := range calls {
 		t.Run(tc.name+" without a token", func(t *testing.T) {
@@ -481,12 +479,12 @@ func TestSourcePermissionHandlers(t *testing.T) {
 	env.addTier(t)
 
 	recorder := env.call(t, env.h.PutSourcePermissions, http.MethodPut, env.auth.ValidToken,
-		`{"permissions":[{"attribute":"traits.tier"}]}`, created.SourceID)
+		`{"permissions":["traits.tier"]}`, created.SourceID)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	assert.JSONEq(t, `{"permissions":[{"attribute":"traits.tier"}]}`, recorder.Body.String())
+	assert.JSONEq(t, `{"permissions":["traits.tier"]}`, recorder.Body.String())
 
 	recorder = env.call(t, env.h.PatchSourcePermissions, http.MethodPatch, env.auth.ValidToken,
-		`{"remove":[{"attribute":"traits.tier"}]}`, created.SourceID)
+		`{"operations":[{"op":"remove","value":["traits.tier"]}]}`, created.SourceID)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 	assert.JSONEq(t, `{"permissions":[]}`, recorder.Body.String())
 
@@ -495,8 +493,8 @@ func TestSourcePermissionHandlers(t *testing.T) {
 	assert.JSONEq(t, `{"permissions":[]}`, recorder.Body.String())
 }
 
-// TestSourcePermissionHandlersRefuseABadBody checks the body errors the handler owns: a permission without its
-// attribute, and an unknown field, such as the read and write of the old format.
+// TestSourcePermissionHandlersRefuseABadBody checks the body errors the handler owns: a permission that is not a
+// path string, such as an entry of the old format, and an unknown field, such as the add of the old patch.
 func TestSourcePermissionHandlersRefuseABadBody(t *testing.T) {
 	env := newSourceHandlerEnv(t)
 	_, created := env.add(t)
@@ -505,12 +503,10 @@ func TestSourcePermissionHandlersRefuseABadBody(t *testing.T) {
 		method     string
 		body, want string
 	}{
-		{env.h.PutSourcePermissions, http.MethodPut, `{"permissions":[{}]}`, "must have 'attribute'"},
-		{env.h.PutSourcePermissions, http.MethodPut, `{"permissions":[{"attribute":"traits.tier","write":true}]}`,
-			`Unknown field "write"`},
-		{env.h.PatchSourcePermissions, http.MethodPatch, `{"add":[{"attribute":"traits.tier","read":true}]}`,
-			`Unknown field "read"`},
-		{env.h.PatchSourcePermissions, http.MethodPatch, `{"permissions":[]}`, `Unknown field "permissions"`},
+		// The {"attribute": ...} entries of the old format are not strings.
+		{env.h.PutSourcePermissions, http.MethodPut, `{"permissions":[{"attribute":"traits.tier"}]}`,
+			"Invalid type for field 'permissions"},
+		{env.h.PatchSourcePermissions, http.MethodPatch, `{"add":["traits.tier"]}`, `Unknown field "add"`},
 	} {
 		recorder := env.call(t, tc.handler, tc.method, env.auth.ValidToken, tc.body, created.SourceID)
 		assert.Equal(t, http.StatusBadRequest, recorder.Code, tc.body)
@@ -522,14 +518,4 @@ func TestSourcePermissionHandlersRefuseABadBody(t *testing.T) {
 		assert.Equal(t, "CDS-18001", response.Code, tc.body)
 		assert.Contains(t, response.Description, tc.want, tc.body)
 	}
-}
-
-func TestGetSourceTemplates(t *testing.T) {
-	env := newSourceHandlerEnv(t)
-	recorder := env.call(t, env.h.GetSourceTemplates, http.MethodGet, env.auth.ValidToken, "", "")
-	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	assert.JSONEq(t, `[
-		{"type":"WEBHOOK","display_name":"Webhook","description":"A system that pushes data over HTTP, such as a CRM."},
-		{"type":"APPLICATION","display_name":"Application","description":"A web or mobile app of the organization."}
-	]`, recorder.Body.String())
 }

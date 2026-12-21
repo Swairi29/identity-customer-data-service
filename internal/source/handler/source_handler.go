@@ -252,18 +252,9 @@ func (h *SourceHandler) PatchSourcePermissions(w http.ResponseWriter, r *http.Re
 	changePermissions(w, r, provider.NewSourceProvider().GetSourceService().PatchSourcePermissions)
 }
 
-// GetSourceTemplates handles GET /templates/sources. It answers 200 with the source templates, one per source
-// type. They are the same for every organization, but the call is checked like the other source reads.
-func (h *SourceHandler) GetSourceTemplates(w http.ResponseWriter, r *http.Request) {
-	if _, ok := organizationOf(w, r, "source:view"); !ok {
-		return
-	}
-	utils.RespondJSON(w, http.StatusOK, model.SourceTemplates(), "source")
-}
-
 // changePermissions runs what PUT and PATCH of the permissions share: the checks, the body, and change, which is
-// the service method of the one or the other. Body is the body type of that method: the list of PUT, or the add
-// and remove lists of PATCH.
+// the service method of the one or the other. Body is the body type of that method: the list of PUT, or the
+// operations of PATCH.
 func changePermissions[Body any](w http.ResponseWriter, r *http.Request,
 	change func(ctx context.Context, org orgModel.Ref, sourceID string,
 		req Body) (*model.SourcePermissionList, error)) {
@@ -301,12 +292,8 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(v); err != nil {
 		description := utils.HandleDecodeError(err, "source")
-		var missing *model.MissingPermissionField
 		var tooLarge *http.MaxBytesError
-		switch {
-		case errors.As(err, &missing):
-			description = missing.Error()
-		case errors.As(err, &tooLarge):
+		if errors.As(err, &tooLarge) {
 			description = "The request body must be at most 1 MiB."
 		}
 		utils.HandleError(w, errors2.NewClientError(errors2.ErrorMessage{

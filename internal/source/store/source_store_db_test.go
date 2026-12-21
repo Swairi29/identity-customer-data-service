@@ -286,9 +286,9 @@ func TestGetSourcePermissions(t *testing.T) {
 
 	permissions, err = GetSourcePermissions(ctx, source.SourceID, testOrgID)
 	require.NoError(t, err)
-	assert.Equal(t, []model.SourcePermission{
-		{Attribute: "traits.age"},
-		{Attribute: "traits.tier"},
+	assert.Equal(t, []string{
+		"traits.age",
+		"traits.tier",
 	}, permissions, "sorted by attribute")
 
 	permissions, err = GetSourcePermissions(ctx, source.SourceID, "org-2")
@@ -751,15 +751,15 @@ func TestReplaceSourcePermissions(t *testing.T) {
 		{Attribute: "traits.age", AttributeID: "a-age"},
 	}, updatedAt)
 	require.NoError(t, err)
-	assert.Equal(t, []model.SourcePermission{
-		{Attribute: "traits.age"},
-		{Attribute: "traits.tier"},
+	assert.Equal(t, []string{
+		"traits.age",
+		"traits.tier",
 	}, stored, "the old permission is gone, the new ones come back sorted")
 	assert.Equal(t, updatedAt, sourceUpdatedAt(t, source.SourceID))
 
 	stored, err = ReplaceSourcePermissions(ctx, source.SourceID, testOrgID, nil, updatedAt)
 	require.NoError(t, err)
-	assert.Equal(t, []model.SourcePermission{}, stored, "an empty list removes every permission")
+	assert.Equal(t, []string{}, stored, "an empty list removes every permission")
 }
 
 func TestPatchSourcePermissions(t *testing.T) {
@@ -778,10 +778,10 @@ func TestPatchSourcePermissions(t *testing.T) {
 		{Attribute: "traits.email", AttributeID: "a-email"},
 	}, []string{"a-city", "a-none"}, updatedAt)
 	require.NoError(t, err)
-	assert.Equal(t, []model.SourcePermission{
-		{Attribute: "traits.age"},
-		{Attribute: "traits.email"},
-		{Attribute: "traits.tier"},
+	assert.Equal(t, []string{
+		"traits.age",
+		"traits.email",
+		"traits.tier",
 	}, stored, "age kept, email added, tier changed, city removed, an unknown removal ignored")
 	assert.Equal(t, updatedAt, sourceUpdatedAt(t, source.SourceID))
 }
@@ -828,18 +828,18 @@ func TestPermissionsFollowTheSchema(t *testing.T) {
 
 	for _, c := range []struct {
 		name, mutability string
-		want             []model.SourcePermission
+		want             []string
 	}{
-		{"traits.level", constants.MutabilityReadWrite, []model.SourcePermission{
-			{Attribute: "traits.level"}}}, // a rename shows the new path
-		{"traits.level", constants.MutabilityWriteOnly, []model.SourcePermission{
-			{Attribute: "traits.level"}}}, // a source can write a writeOnly attribute
-		{"traits.level", constants.MutabilityReadOnly, []model.SourcePermission{}}, // a source cannot write it now
+		{"traits.level", constants.MutabilityReadWrite, []string{
+			"traits.level"}}, // a rename shows the new path
+		{"traits.level", constants.MutabilityWriteOnly, []string{
+			"traits.level"}}, // a source can write a writeOnly attribute
+		{"traits.level", constants.MutabilityReadOnly, []string{}}, // a source cannot write it now
 		// Renamed out of what a permission can be on, the attribute's permission is left out:
-		{"traits.level.city", constants.MutabilityReadWrite, []model.SourcePermission{}},         // a sub-attribute
-		{"identity_attributes.level", constants.MutabilityReadWrite, []model.SourcePermission{}}, // another scope
+		{"traits.level.city", constants.MutabilityReadWrite, []string{}},         // a sub-attribute
+		{"identity_attributes.level", constants.MutabilityReadWrite, []string{}}, // another scope
 		// The row is kept, so the permission is back once the attribute is writable again.
-		{"traits.level", constants.MutabilityReadWrite, []model.SourcePermission{{Attribute: "traits.level"}}},
+		{"traits.level", constants.MutabilityReadWrite, []string{"traits.level"}},
 	} {
 		setAttribute(c.name, c.mutability)
 		got, err := GetSourcePermissions(ctx, source.SourceID, testOrgID)
@@ -883,7 +883,7 @@ func TestDeletingASchemaAttributeRemovesItsPermission(t *testing.T) {
 
 	stored, err := GetSourcePermissions(context.Background(), source.SourceID, testOrgID)
 	require.NoError(t, err)
-	assert.Equal(t, []model.SourcePermission{{Attribute: "traits.tier"}}, stored)
+	assert.Equal(t, []string{"traits.tier"}, stored)
 }
 
 // TestReplaceSourcePermissionsRollsBack checks that a failed insert keeps the old permissions: an attribute ID that
@@ -901,12 +901,12 @@ func TestReplaceSourcePermissionsRollsBack(t *testing.T) {
 
 	stored, err := GetSourcePermissions(context.Background(), source.SourceID, testOrgID)
 	require.NoError(t, err)
-	assert.Equal(t, []model.SourcePermission{{Attribute: "traits.age"}}, stored)
+	assert.Equal(t, []string{"traits.age"}, stored)
 	assert.Equal(t, source.UpdatedAt, sourceUpdatedAt(t, source.SourceID))
 }
 
 // storedPermissions reads the permissions of a source as stored.
-func storedPermissions(t *testing.T, sourceID string) []model.SourcePermission {
+func storedPermissions(t *testing.T, sourceID string) []string {
 	t.Helper()
 	stored, err := GetSourcePermissions(context.Background(), sourceID, testOrgID)
 	require.NoError(t, err)
@@ -925,7 +925,7 @@ func TestAddSourceWithPermissions(t *testing.T) {
 	require.NoError(t, AddSource(ctx, source, key, []PermissionRecord{
 		{Attribute: "traits.tier", AttributeID: "a-tier"},
 	}))
-	assert.Equal(t, []model.SourcePermission{{Attribute: "traits.tier"}},
+	assert.Equal(t, []string{"traits.tier"},
 		storedPermissions(t, source.SourceID))
 
 	// An attribute ID not in the schema fails its foreign key after the source and key inserts.
@@ -954,7 +954,7 @@ func TestUpdateSourcePermissions(t *testing.T) {
 	tier := []PermissionRecord{{Attribute: "traits.tier", AttributeID: "a-tier"}}
 	_, err := UpdateSource(ctx, source.SourceID, testOrgID, &tier, touch)
 	require.NoError(t, err)
-	want := []model.SourcePermission{{Attribute: "traits.tier"}}
+	want := []string{"traits.tier"}
 	assert.Equal(t, want, storedPermissions(t, source.SourceID), "the list replaces the old permissions")
 
 	_, err = UpdateSource(ctx, source.SourceID, testOrgID, nil, touch)

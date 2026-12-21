@@ -66,9 +66,9 @@ const (
 // The descriptions of the 400s of a /sources/{sourceId}/permissions body.
 const (
 	permissionsRequired = "The body must have a permissions list."
-	patchRequired       = "The body must have an add list, a remove list, or both."
-	patchListNull       = "The %s list must be a list, not null."
-	patchListEmpty      = "The %s list must have at least one entry."
+	operationsRequired  = "The body must have an operations list with at least one operation."
+	operationOpInvalid  = "Operation %d must have an op of 'add' or 'remove'."
+	operationValueEmpty = "Operation %d must have a value list with at least one attribute path."
 )
 
 // invalidRequest is the 400 of a body that breaks the contract. The description names the field.
@@ -82,7 +82,7 @@ func invalidRequest(description string) error {
 
 // checkPermissions applies the permissions rule that POST and PATCH share: a list that was sent cannot be null.
 // The entries themselves are checked against the profile schema by resolvePermissions.
-func checkPermissions(permissions model.Optional[[]model.SourcePermission]) error {
+func checkPermissions(permissions model.Optional[[]string]) error {
 	if permissions.Set && permissions.Null {
 		return invalidRequest(permissionsNull)
 	}
@@ -178,25 +178,26 @@ func validatePatch(patch model.SourcePatch) (sourceChanges, error) {
 	return changes, nil
 }
 
-// validatePermissionPatch checks the shape of a PATCH /sources/{sourceId}/permissions body: at least one of add and
-// remove, and each that is sent neither null nor empty. The entries are checked by resolvePatch.
-func validatePermissionPatch(req model.SourcePermissionPatch) error {
-	if !req.Add.Set && !req.Remove.Set {
-		return invalidRequest(patchRequired)
+// validatePermissionPatch checks the shape of a PATCH /sources/{sourceId}/permissions body: an operations list of
+// at least one operation, each with an op of add or remove and a value of at least one path. It returns the paths
+// of the add operations and those of the remove operations, in the order sent; resolvePatch checks the paths.
+func validatePermissionPatch(req model.SourcePermissionPatch) (add, remove []string, err error) {
+	if !req.Operations.Set || req.Operations.Null || len(req.Operations.Value) == 0 {
+		return nil, nil, invalidRequest(operationsRequired)
 	}
-	for _, list := range []struct {
-		name  string
-		value model.Optional[[]model.SourcePermission]
-	}{{"add", req.Add}, {"remove", req.Remove}} {
-		if !list.value.Set {
-			continue
+	for i, operation := range req.Operations.Value {
+		// Operations are counted from 1 in the descriptions.
+		if operation.Op != model.PermissionOpAdd && operation.Op != model.PermissionOpRemove {
+			return nil, nil, invalidRequest(fmt.Sprintf(operationOpInvalid, i+1))
 		}
-		if list.value.Null {
-			return invalidRequest(fmt.Sprintf(patchListNull, list.name))
+		if !operation.Value.Set || operation.Value.Null || len(operation.Value.Value) == 0 {
+			return nil, nil, invalidRequest(fmt.Sprintf(operationValueEmpty, i+1))
 		}
-		if len(list.value.Value) == 0 {
-			return invalidRequest(fmt.Sprintf(patchListEmpty, list.name))
+		if operation.Op == model.PermissionOpAdd {
+			add = append(add, operation.Value.Value...)
+		} else {
+			remove = append(remove, operation.Value.Value...)
 		}
 	}
-	return nil
+	return add, remove, nil
 }

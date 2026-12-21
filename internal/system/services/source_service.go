@@ -58,7 +58,6 @@ func NewSourceService(mux *http.ServeMux) *SourceService {
 		audit.Wrap(audit.SourcePermissionUpdate, s.handler.PutSourcePermissions))
 	s.mux.HandleFunc("PATCH "+base+"/sources/{sourceId}/permissions",
 		audit.Wrap(audit.SourcePermissionUpdate, s.handler.PatchSourcePermissions))
-	s.mux.HandleFunc("GET "+base+"/templates/sources", s.handler.GetSourceTemplates)
 
 	return s
 }

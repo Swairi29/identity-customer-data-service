@@ -345,19 +345,20 @@ func (s *SourceService) PutSourcePermissions(ctx context.Context, org orgModel.R
 	return permissionListOf(org, sourceID, stored, err)
 }
 
-// PatchSourcePermissions adds the attributes in add and removes those in remove, in one transaction, and returns
-// the full stored list. The others stay as they are. Adding an attribute the source already has, or removing one it
-// does not have, is not an error. A child organization cannot change one. At least one of add and remove must be
-// sent, and neither null nor empty.
+// PatchSourcePermissions applies the add and remove operations of the body, in one transaction, and returns the
+// full stored list. The others stay as they are. Adding an attribute the source already has, or removing one it
+// does not have, is not an error. A child organization cannot change one. The body must have at least one
+// operation, each with a list of at least one path.
 func (s *SourceService) PatchSourcePermissions(ctx context.Context, org orgModel.Ref, sourceID string,
 	req model.SourcePermissionPatch) (*model.SourcePermissionList, error) {
 	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
 		return nil, err
 	}
-	if err := validatePermissionPatch(req); err != nil {
+	add, remove, err := validatePermissionPatch(req)
+	if err != nil {
 		return nil, err
 	}
-	changes, err := resolvePatch(ctx, org.ID, req.Add.Value, req.Remove.Value)
+	changes, err := resolvePatch(ctx, org.ID, add, remove)
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +368,7 @@ func (s *SourceService) PatchSourcePermissions(ctx context.Context, org orgModel
 
 // permissionListOf builds the response of a permission change from what the store returned: nil permissions
 // mean the organization has no source with this ID.
-func permissionListOf(org orgModel.Ref, sourceID string, stored []model.SourcePermission,
+func permissionListOf(org orgModel.Ref, sourceID string, stored []string,
 	err error) (*model.SourcePermissionList, error) {
 	if err != nil {
 		return nil, err
@@ -427,7 +428,7 @@ func nameTaken(name string) error {
 }
 
 // detailsOf builds the response details of a stored source.
-func detailsOf(source model.SourceRecord, permissions []model.SourcePermission) model.SourceDetails {
+func detailsOf(source model.SourceRecord, permissions []string) model.SourceDetails {
 	return model.SourceDetails{
 		Name:        source.Name,
 		Type:        source.Type,
@@ -441,10 +442,10 @@ func detailsOf(source model.SourceRecord, permissions []model.SourcePermission) 
 
 // permissionsOf builds the response list of stored grants, sorted as a read of the database returns them. It is
 // never nil, so a response shows "permissions": [] when there are none.
-func permissionsOf(grants []store.PermissionRecord) []model.SourcePermission {
-	permissions := make([]model.SourcePermission, 0, len(grants))
+func permissionsOf(grants []store.PermissionRecord) []string {
+	permissions := make([]string, 0, len(grants))
 	for _, grant := range grants {
-		permissions = append(permissions, model.SourcePermission{Attribute: grant.Attribute})
+		permissions = append(permissions, grant.Attribute)
 	}
 	model.SortPermissions(permissions)
 	return permissions

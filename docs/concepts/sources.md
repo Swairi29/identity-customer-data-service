@@ -18,9 +18,6 @@ Every source has a `type`, fixed when it is created:
 | `WEBHOOK` | A system that pushes data over HTTP, such as a CRM |
 | `APPLICATION` | A web or mobile app of the organization |
 
-`GET /templates/sources` returns these types, each with a display name and a description, for a console to offer
-when an admin adds a source.
-
 The identity provider is not a source: it already sends its users to CDD through its own sync endpoints.
 
 ## Fields
@@ -51,8 +48,7 @@ All paths are under `/t/{org_handle}/cds/api/v1`.
 | `DELETE /sources/rotate-key/{keyId}` | Delete an API key | `source:update` |
 | `GET /sources/{sourceId}/permissions` | Read the permissions | `source:view` |
 | `PUT /sources/{sourceId}/permissions` | Replace all the permissions | `source:update` |
-| `PATCH /sources/{sourceId}/permissions` | Add and remove attributes, leaving the others | `source:update` |
-| `GET /templates/sources` | List the source types, for a console | `source:view` |
+| `PATCH /sources/{sourceId}/permissions` | Add and remove attributes with a list of operations, leaving the others | `source:update` |
 
 In a child organization, a request needs the `org:` form of the scope: `org:source:view` to read. Child
 organizations have no write scopes for sources (see [Child organizations](#child-organizations)).
@@ -90,15 +86,15 @@ two-key and one-key rules always hold.
 
 ## Permissions
 
-A permission names one **top-level** attribute of the profile schema that the source may write: add, change or
-remove. Being listed is the permission; there is no `read` or `write`, because a source only writes.
+A permission is the path of one **top-level** attribute of the profile schema that the source may write: add,
+change or remove. Being listed is the permission; there is no `read` or `write`, because a source only writes.
 
 ```json
 {
   "permissions": [
-    { "attribute": "traits.loyalty_tier" },
-    { "attribute": "traits.preferred_language" },
-    { "attribute": "application_data.mobile_app.theme" }
+    "traits.loyalty_tier",
+    "traits.preferred_language",
+    "application_data.mobile_app.theme"
   ]
 }
 ```
@@ -111,7 +107,7 @@ remove. Being listed is the permission; there is no `read` or `write`, because a
 - **What a source cannot write.** Identity attributes (`identity_attributes.<name>`), which the identity provider
   manages, and `readOnly` attributes cannot be listed: a 400 (`CDS-18004`). A `writeOnly` attribute can.
 - **Once.** An attribute listed twice is a 400 (`CDS-18004`).
-- **Sorted.** Responses list the permissions sorted by `attribute`.
+- **Sorted.** Responses list the permissions sorted alphabetically.
 - **Schema changes.** A permission is stored against the schema attribute's ID, not its path, and is read with
   the attribute as it is now:
   - after a rename (or a new application identifier), it is returned with the new path;
@@ -128,20 +124,24 @@ remove. Being listed is the permission; there is no `read` or `write`, because a
 | Call | What it does |
 |---|---|
 | `POST /sources`, `PATCH /sources/{sourceId}`, `PUT .../permissions` | The list replaces the stored one; `[]` removes every permission |
-| `PATCH .../permissions` | Adds the attributes in `add` and removes those in `remove`; the others stay |
+| `PATCH .../permissions` | Applies a list of `add` and `remove` operations; the others stay |
 
 A permissions patch looks like this:
 
 ```json
 {
-  "add": [{ "attribute": "application_data.mobile_app.theme" }],
-  "remove": [{ "attribute": "traits.preferred_language" }]
+  "operations": [
+    { "op": "add", "value": ["application_data.mobile_app.theme"] },
+    { "op": "remove", "value": ["traits.preferred_language"] }
+  ]
 }
 ```
 
-Send at least one of `add` and `remove`, and neither empty or `null` (400 `CDS-18001`). An attribute may appear
-only once across both lists. Adding an attribute the source already has, or removing one it does not have, is not
-an error. A `remove` entry only needs a valid path, so a permission can be removed even after a schema change.
+The operations are applied in the order sent, in one transaction. `operations` must have at least one operation,
+each with an `op` of `add` or `remove` and a `value` of at least one path; otherwise the request is a 400
+(`CDS-18001`). An attribute may appear only once across all the operations (400 `CDS-18004`). Adding an
+attribute the source already has, or removing one it does not have, is not an error. A path to remove only needs
+to be valid, so a permission can be removed even after a schema change.
 
 `POST /sources` and `PATCH /sources/{sourceId}` store the permissions in the same transaction as the source:
 if a permission is refused, nothing is stored.

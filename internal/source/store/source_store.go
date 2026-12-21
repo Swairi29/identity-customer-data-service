@@ -252,10 +252,10 @@ func DeleteSource(ctx context.Context, sourceID, orgID string, deletedAt time.Ti
 	})
 }
 
-// GetSourcePermissions returns the permissions of a source of the organization, sorted by attribute, as the
+// GetSourcePermissions returns the permissions of a source of the organization, sorted by path, as the
 // schema attributes are now (see permissionsOf). It returns an empty list, never nil, when the source has none or
 // belongs to another organization, so a response shows "permissions": [].
-func GetSourcePermissions(ctx context.Context, sourceID, orgID string) ([]model.SourcePermission, error) {
+func GetSourcePermissions(ctx context.Context, sourceID, orgID string) ([]string, error) {
 	results, err := query(ctx, errors2.GetSource, "Failed to fetch the permissions of the source.",
 		scripts.GetSourcePermissions, sourceID, orgID)
 	if err != nil {
@@ -270,8 +270,8 @@ func GetSourcePermissions(ctx context.Context, sourceID, orgID string) ([]model.
 // was renamed out of what a permission can be on (a name of another scope, a sub-attribute, or a path over 255
 // characters), as the contract allows only such paths. It sorts in Go, not in SQL: the path is built
 // here, and a database collation can skip "_" and "." when it compares.
-func permissionsOf(results []map[string]interface{}) []model.SourcePermission {
-	permissions := make([]model.SourcePermission, 0, len(results))
+func permissionsOf(results []map[string]interface{}) []string {
+	permissions := make([]string, 0, len(results))
 	for _, row := range results {
 		scope, name := rows.String(row, "scope"), rows.String(row, "attribute_name")
 		path := pathOf(scope, name, rows.String(row, "application_identifier"))
@@ -281,7 +281,7 @@ func permissionsOf(results []map[string]interface{}) []model.SourcePermission {
 		if !writable(scope, rows.String(row, "mutability")) {
 			continue
 		}
-		permissions = append(permissions, model.SourcePermission{Attribute: path})
+		permissions = append(permissions, path)
 	}
 	model.SortPermissions(permissions)
 	return permissions
@@ -308,7 +308,7 @@ func writable(scope, mutability string) bool {
 // transaction, and sets the source's updated_at. It returns the stored permissions, sorted; nil when the
 // organization has no source with this ID, and then nothing is changed.
 func ReplaceSourcePermissions(ctx context.Context, sourceID, orgID string, grants []PermissionRecord,
-	updatedAt time.Time) ([]model.SourcePermission, error) {
+	updatedAt time.Time) ([]string, error) {
 	return changePermissions(ctx, sourceID, orgID, updatedAt, func(tx *dbmodel.Tx) error {
 		if _, err := tx.ExecContext(ctx, scripts.DeleteSourcePermissions, sourceID); err != nil {
 			return serverError(errors2.SourcePermissions, "Failed to delete the permissions of the source.", err)
@@ -323,7 +323,7 @@ func ReplaceSourcePermissions(ctx context.Context, sourceID, orgID string, grant
 // returns the stored permissions, sorted; nil when the organization has no source with this ID, and then nothing
 // is changed.
 func PatchSourcePermissions(ctx context.Context, sourceID, orgID string, grants []PermissionRecord, removes []string,
-	updatedAt time.Time) ([]model.SourcePermission, error) {
+	updatedAt time.Time) ([]string, error) {
 	return changePermissions(ctx, sourceID, orgID, updatedAt, func(tx *dbmodel.Tx) error {
 		// A grant replaces a stored permission by a delete and an insert, which works the same on every
 		// database. The lock on the source keeps another change from coming in between.
@@ -342,8 +342,8 @@ func PatchSourcePermissions(ctx context.Context, sourceID, orgID string, grants 
 // permissions of the same source wait for each other. Then it sets updated_at and reads the permissions back.
 // It returns nil, and runs nothing more, when the organization has no source with this ID.
 func changePermissions(ctx context.Context, sourceID, orgID string, updatedAt time.Time,
-	change func(tx *dbmodel.Tx) error) ([]model.SourcePermission, error) {
-	var stored []model.SourcePermission
+	change func(tx *dbmodel.Tx) error) ([]string, error) {
+	var stored []string
 	err := inTx(ctx, errors2.SourcePermissions, "change the permissions of a source", func(tx *dbmodel.Tx) error {
 		txCtx := dbmodel.ContextWithTx(ctx, tx)
 		locked, err := query(txCtx, errors2.SourcePermissions, "Failed to lock the source.", scripts.LockSource,

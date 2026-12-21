@@ -19,11 +19,7 @@
 package model
 
 import (
-	"bytes"
-	"encoding/json"
-	"fmt"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -34,11 +30,11 @@ import (
 // refused by the validation. The optional fields are Optional so that null, which the contract does not allow on
 // POST, can be told apart from leaving the field out.
 type SourceRequest struct {
-	Name        string                       `json:"name"`
-	Type        SourceType                   `json:"type"`
-	Description string                       `json:"description"`
-	IconURL     Optional[string]             `json:"icon_url,omitempty"`
-	Permissions Optional[[]SourcePermission] `json:"permissions,omitempty"`
+	Name        string             `json:"name"`
+	Type        SourceType         `json:"type"`
+	Description string             `json:"description"`
+	IconURL     Optional[string]   `json:"icon_url,omitempty"`
+	Permissions Optional[[]string] `json:"permissions,omitempty"`
 }
 
 // SourcePatch is the body of PATCH /sources/{sourceId}. Only the fields sent change. source_id, type, created_at
@@ -49,7 +45,7 @@ type SourcePatch struct {
 	// IconURL sent as null removes the icon.
 	IconURL Optional[string] `json:"icon_url"`
 	// Permissions replaces the whole list; an empty list removes every permission.
-	Permissions Optional[[]SourcePermission] `json:"permissions"`
+	Permissions Optional[[]string] `json:"permissions"`
 }
 
 // IsEmpty reports whether the body sent no field, which the contract refuses (minProperties: 1).
@@ -57,63 +53,35 @@ func (p SourcePatch) IsEmpty() bool {
 	return !p.Name.Set && !p.Description.Set && !p.IconURL.Set && !p.Permissions.Set
 }
 
-// SourcePermission is one top-level attribute of the profile schema that a source may write: being listed is the
-// permission, so there is no read or write. It is used in requests and responses.
-type SourcePermission struct {
-	// Attribute is the full path, such as traits.loyalty_tier or application_data.mobile_app.theme.
-	Attribute string `json:"attribute"`
-}
-
-// SortPermissions sorts a permission list by attribute, comparing bytes, so a list is in the same order on every
-// database and in every response.
-func SortPermissions(permissions []SourcePermission) {
-	slices.SortFunc(permissions, func(a, b SourcePermission) int {
-		return strings.Compare(a.Attribute, b.Attribute)
-	})
-}
-
-// MissingPermissionField is the error of a permission entry that leaves out attribute or sends it as null. The
-// contract makes it required, and a string left out would otherwise read as "".
-type MissingPermissionField struct {
-	Field string
-}
-
-func (e *MissingPermissionField) Error() string {
-	return fmt.Sprintf("Each permission must have '%s'.", e.Field)
-}
-
-// UnmarshalJSON reads a permission entry and refuses one without attribute. It refuses an unknown field itself,
-// such as the read and write of the old format, because the DisallowUnknownFields of the decoder of the whole body
-// does not reach a type with its own UnmarshalJSON.
-func (p *SourcePermission) UnmarshalJSON(data []byte) error {
-	var fields struct {
-		Attribute *string `json:"attribute"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&fields); err != nil {
-		return err
-	}
-	if fields.Attribute == nil {
-		return &MissingPermissionField{Field: "attribute"}
-	}
-	*p = SourcePermission{Attribute: *fields.Attribute}
-	return nil
+// SortPermissions sorts a list of permissions, each the full path of an attribute such as traits.loyalty_tier, by
+// comparing bytes, so a list is in the same order on every database and in every response. Being listed is the
+// permission: a source may write the attribute.
+func SortPermissions(permissions []string) {
+	slices.Sort(permissions)
 }
 
 // SourcePermissionList is the body of PUT and the response of /sources/{sourceId}/permissions.
 type SourcePermissionList struct {
-	Permissions []SourcePermission `json:"permissions"`
+	Permissions []string `json:"permissions"`
 }
 
-// SourcePermissionPatch is the body of PATCH /sources/{sourceId}/permissions. The fields are Optional so that the
-// service can tell a list left out from one sent as null or empty: at least one must be sent, neither null nor
-// empty.
+// SourcePermissionPatch is the body of PATCH /sources/{sourceId}/permissions. Operations is Optional so that the
+// service can tell a list left out from one sent as null.
 type SourcePermissionPatch struct {
-	// Add lists the attributes to add.
-	Add Optional[[]SourcePermission] `json:"add"`
-	// Remove lists the attributes to remove. An entry needs only a valid path.
-	Remove Optional[[]SourcePermission] `json:"remove"`
+	Operations Optional[[]SourcePermissionOperation] `json:"operations"`
+}
+
+// The values of SourcePermissionOperation.Op.
+const (
+	PermissionOpAdd    = "add"
+	PermissionOpRemove = "remove"
+)
+
+// SourcePermissionOperation is one change in a PATCH of the permissions: Op is add or remove, and Value the
+// attribute paths it applies to. Value is Optional so that the service can tell it left out from sent as null.
+type SourcePermissionOperation struct {
+	Op    string             `json:"op"`
+	Value Optional[[]string] `json:"value"`
 }
 
 // Source is an item of GET /sources. icon_url is left out when the source has none.
@@ -129,11 +97,11 @@ type Source struct {
 // source already. Permissions is always written: the service sets an empty list, not nil, so a source without
 // permissions shows "permissions": [] rather than null.
 type SourceDetails struct {
-	Name        string             `json:"name"`
-	Type        SourceType         `json:"type"`
-	Description string             `json:"description"`
-	IconURL     string             `json:"icon_url,omitempty"`
-	Permissions []SourcePermission `json:"permissions"`
+	Name        string     `json:"name"`
+	Type        SourceType `json:"type"`
+	Description string     `json:"description"`
+	IconURL     string     `json:"icon_url,omitempty"`
+	Permissions []string   `json:"permissions"`
 	// CreatedAt and UpdatedAt are in UTC, so they are written in RFC 3339 with a Z.
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -167,23 +135,4 @@ type SourceAPIKeyEntry struct {
 // SourceAPIKeyList is the response of POST and GET /sources/rotate-key, the latest key first.
 type SourceAPIKeyList struct {
 	APIKeys []SourceAPIKeyEntry `json:"api_keys"`
-}
-
-// SourceTemplate is an item of GET /templates/sources: one source type, for a console to offer when an admin adds
-// a source.
-type SourceTemplate struct {
-	Type        SourceType `json:"type"`
-	DisplayName string     `json:"display_name"`
-	Description string     `json:"description"`
-}
-
-// SourceTemplates returns the templates, one per source type, in the order of the contract. They are fixed in CDS:
-// the same for every organization. A new slice is returned on every call, so a caller cannot change them.
-func SourceTemplates() []SourceTemplate {
-	return []SourceTemplate{
-		{Type: TypeWebhook, DisplayName: "Webhook",
-			Description: "A system that pushes data over HTTP, such as a CRM."},
-		{Type: TypeApplication, DisplayName: "Application",
-			Description: "A web or mobile app of the organization."},
-	}
 }

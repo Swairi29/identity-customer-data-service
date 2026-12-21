@@ -41,7 +41,7 @@ func TestSplitAttributePath(t *testing.T) {
 func TestIdentityAttributesCannotBeListed(t *testing.T) {
 	// Refused from the path alone, before the schema is read.
 	_, err := resolvePermissions(t.Context(), "org-1",
-		[]model.SourcePermission{{Attribute: "identity_attributes.email"}})
+		[]string{"identity_attributes.email"})
 	assert.True(t, utils.HasClientErrorCode(err, errors2.InvalidSourcePermission.Code), err)
 }
 
@@ -55,24 +55,31 @@ func TestCheckPath(t *testing.T) {
 }
 
 func TestValidatePermissionPatch(t *testing.T) {
-	list := func(paths ...string) model.Optional[[]model.SourcePermission] {
-		permissions := make([]model.SourcePermission, 0, len(paths))
-		for _, path := range paths {
-			permissions = append(permissions, model.SourcePermission{Attribute: path})
-		}
-		return model.Optional[[]model.SourcePermission]{Set: true, Value: permissions}
+	op := func(name string, paths ...string) model.SourcePermissionOperation {
+		return model.SourcePermissionOperation{Op: name, Value: model.Optional[[]string]{Set: true, Value: paths}}
 	}
-	null := model.Optional[[]model.SourcePermission]{Set: true, Null: true}
+	patch := func(operations ...model.SourcePermissionOperation) model.SourcePermissionPatch {
+		return model.SourcePermissionPatch{
+			Operations: model.Optional[[]model.SourcePermissionOperation]{Set: true, Value: operations}}
+	}
 
-	assert.NoError(t, validatePermissionPatch(model.SourcePermissionPatch{Add: list("traits.a")}))
-	assert.NoError(t, validatePermissionPatch(model.SourcePermissionPatch{Add: list("traits.a"),
-		Remove: list("traits.b")}))
+	// The paths of every add operation, and of every remove operation, in the order sent.
+	add, remove, err := validatePermissionPatch(patch(op("add", "traits.a"), op("remove", "traits.b"),
+		op("add", "traits.c")))
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"traits.a", "traits.c"}, add)
+	assert.Equal(t, []string{"traits.b"}, remove)
+
+	nullValue := model.SourcePermissionOperation{Op: "add", Value: model.Optional[[]string]{Set: true, Null: true}}
 	for name, req := range map[string]model.SourcePermissionPatch{
-		"neither list": {},
-		"null add":     {Add: null},
-		"empty remove": {Add: list("traits.a"), Remove: list()},
+		"no operations":    {},
+		"null operations":  {Operations: model.Optional[[]model.SourcePermissionOperation]{Set: true, Null: true}},
+		"empty operations": patch(),
+		"unknown op":       patch(op("replace", "traits.a")),
+		"empty value":      patch(op("remove")),
+		"null value":       patch(nullValue),
 	} {
-		err := validatePermissionPatch(req)
+		_, _, err := validatePermissionPatch(req)
 		assert.True(t, utils.HasClientErrorCode(err, errors2.InvalidSourceRequest.Code), name)
 	}
 }

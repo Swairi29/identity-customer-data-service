@@ -63,12 +63,12 @@ func Test_Source(t *testing.T) {
 		// 255 and 1024 two-byte characters: the limits count characters, which NVARCHAR and VARCHAR2(n CHAR) keep.
 		created, err := svc.AddSource(ctx, org, sourceRequest(t, strings.Repeat("é", model.NameMaxLength),
 			strings.Repeat("é", model.DescriptionMaxLength), `[
-			{"attribute": "traits.tier"},
-			{"attribute": "application_data.mobile_app.theme"}]`))
+			"traits.tier",
+			"application_data.mobile_app.theme"]`))
 		require.NoError(t, err)
-		assert.Equal(t, []model.SourcePermission{
-			{Attribute: "application_data.mobile_app.theme"},
-			{Attribute: "traits.tier"},
+		assert.Equal(t, []string{
+			"application_data.mobile_app.theme",
+			"traits.tier",
 		}, created.Permissions)
 
 		got, err := svc.GetSource(ctx, org, created.SourceID)
@@ -109,7 +109,7 @@ func Test_Source(t *testing.T) {
 		_, err := svc.AddSource(ctx, org, sourceRequest(t, "Taken", "d", ""))
 		require.NoError(t, err)
 		source, err := svc.AddSource(ctx, org, sourceRequest(t, "Mobile App", "d",
-			`[{"attribute": "traits.tier"}]`))
+			`["traits.tier"]`))
 		require.NoError(t, err)
 
 		_, err = svc.PatchSource(ctx, org, source.SourceID, sourcePatch(t, `{"name": "Taken", "permissions": []}`))
@@ -119,16 +119,16 @@ func Test_Source(t *testing.T) {
 		assert.Equal(t, source.SourceDetails, *got, "the rename and the permissions are rolled back together")
 
 		updated, err := svc.PatchSource(ctx, org, source.SourceID,
-			sourcePatch(t, `{"permissions": [{"attribute": "traits.age"}]}`))
+			sourcePatch(t, `{"permissions": ["traits.age"]}`))
 		require.NoError(t, err)
-		assert.Equal(t, []model.SourcePermission{{Attribute: "traits.age"}}, updated.Permissions)
+		assert.Equal(t, []string{"traits.age"}, updated.Permissions)
 	})
 
 	t.Run("SoftDelete", func(t *testing.T) {
 		org := sourceTestOrg(t)
 		addSourceAttribute(t, org, constants.Traits, "traits.tier", "")
 		source, err := svc.AddSource(ctx, org, sourceRequest(t, "Mobile App", "d",
-			`[{"attribute": "traits.tier"}]`))
+			`["traits.tier"]`))
 		require.NoError(t, err)
 
 		require.NoError(t, svc.DeleteSource(ctx, org, source.SourceID))
@@ -150,7 +150,7 @@ func Test_Source(t *testing.T) {
 		webTheme := addSourceAttribute(t, org, constants.ApplicationData, "application_data.theme", "web_app")
 		mobileTheme := addSourceAttribute(t, org, constants.ApplicationData, "application_data.theme", "mobile_app")
 		source, err := svc.AddSource(ctx, org, sourceRequest(t, "Mobile App", "d",
-			`[{"attribute": "application_data.mobile_app.theme"}]`))
+			`["application_data.mobile_app.theme"]`))
 		require.NoError(t, err)
 		schema := schemaService.GetProfileSchemaService()
 
@@ -168,7 +168,7 @@ func Test_Source(t *testing.T) {
 		org := sourceTestOrg(t)
 		theme := addSourceAttribute(t, org, constants.ApplicationData, "application_data.theme", "mobile_app")
 		source, err := svc.AddSource(ctx, org, sourceRequest(t, "Mobile App", "d",
-			`[{"attribute": "application_data.mobile_app.theme"}]`))
+			`["application_data.mobile_app.theme"]`))
 		require.NoError(t, err)
 
 		name, app, valueType, merge, mutability := "application_data.color", "web_app", constants.StringDataType,
@@ -184,7 +184,7 @@ func Test_Source(t *testing.T) {
 		update()
 		got, err := svc.GetSourcePermissions(ctx, org, source.SourceID)
 		require.NoError(t, err)
-		assert.Equal(t, []model.SourcePermission{{Attribute: "application_data.web_app.color"}}, got.Permissions)
+		assert.Equal(t, []string{"application_data.web_app.color"}, got.Permissions)
 
 		mutability = constants.MutabilityReadOnly
 		update()
