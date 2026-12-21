@@ -2123,8 +2123,8 @@ paths:
                       header: X-API-Key
                       value: example-api-key-1
                   permissions:
-                    - attribute: identity_attributes.email
-                    - attribute: traits.loyalty_tier
+                    - identity_attributes.email
+                    - traits.loyalty_tier
               miIntegratorWithoutPermissions:
                 summary: An MI integrator on Devant with OAuth2 auth and no permissions
                 value:
@@ -2170,8 +2170,8 @@ paths:
                         type: API_KEY
                         header: X-API-Key
                     permissions:
-                      - attribute: identity_attributes.email
-                      - attribute: traits.loyalty_tier
+                      - identity_attributes.email
+                      - traits.loyalty_tier
                     created_at: '2026-12-10T06:00:00Z'
                     updated_at: '2026-12-10T06:00:00Z'
         '400':
@@ -2270,8 +2270,8 @@ paths:
                         type: API_KEY
                         header: X-API-Key
                     permissions:
-                      - attribute: identity_attributes.email
-                      - attribute: traits.loyalty_tier
+                      - identity_attributes.email
+                      - traits.loyalty_tier
                     created_at: '2026-12-10T06:00:00Z'
                     updated_at: '2026-12-10T06:00:00Z'
         '400':
@@ -2350,8 +2350,8 @@ paths:
                         type: API_KEY
                         header: X-API-Key
                     permissions:
-                      - attribute: identity_attributes.email
-                      - attribute: traits.loyalty_tier
+                      - identity_attributes.email
+                      - traits.loyalty_tier
                     created_at: '2026-12-10T06:00:00Z'
                     updated_at: '2026-12-11T09:45:00Z'
         '400':
@@ -2399,9 +2399,9 @@ paths:
       tags: [Destinations]
       summary: Get the attribute permissions of a destination
       description: |
-        Every permission of the destination in one list, sorted by `attribute`;
-        `{"permissions": []}` when it has none. A child organization reads only its own
-        destinations, with `org:destination:view`.
+        Every permission of the destination in one list of attribute paths, sorted
+        alphabetically; `{"permissions": []}` when it has none. A child organization reads only
+        its own destinations, with `org:destination:view`.
 
         <br><b>Scope required:</b> `destination:view`
       operationId: getDestinationPermissions
@@ -2417,9 +2417,9 @@ paths:
                   summary: A destination with permissions on all three kinds of attribute
                   value:
                     permissions:
-                      - attribute: application_data.mobile_app.theme
-                      - attribute: identity_attributes.email
-                      - attribute: traits.loyalty_tier
+                      - application_data.mobile_app.theme
+                      - identity_attributes.email
+                      - traits.loyalty_tier
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2434,7 +2434,7 @@ paths:
       tags: [Destinations]
       summary: Replace the attribute permissions of a destination
       description: |
-        Replaces all the permissions with the list sent, in one transaction;
+        Replaces all the permissions with the list of attribute paths sent, in one transaction;
         `{"permissions": []}` removes them all. Returns the stored list. A permission that breaks
         a rule gives a 400 (CDS-18104). A child organization cannot change permissions.
 
@@ -2451,8 +2451,8 @@ paths:
                 summary: Replace the permissions with these two
                 value:
                   permissions:
-                    - attribute: traits.loyalty_tier
-                    - attribute: identity_attributes.email
+                    - traits.loyalty_tier
+                    - identity_attributes.email
       responses:
         '200':
           description: Permissions replaced. The body is the stored list.
@@ -2462,8 +2462,8 @@ paths:
                 $ref: '#/components/schemas/DestinationPermissionList'
               example:
                 permissions:
-                  - attribute: identity_attributes.email
-                  - attribute: traits.loyalty_tier
+                  - identity_attributes.email
+                  - traits.loyalty_tier
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2478,13 +2478,16 @@ paths:
       tags: [Destinations]
       summary: Change some attribute permissions of a destination
       description: |
-        Adds the attributes in `add` and removes those in `remove`, in one transaction; the
-        others stay as they are. Send at least one of the two, and neither empty. Adding an
-        attribute the destination already has, or removing one it does not have, is not an error.
-        An attribute in `add` follows the rules of `DestinationPermission`; one in `remove` only
-        needs a valid path, so a permission can be removed even after a schema change. Returns
-        the full stored list. An entry that breaks a rule, or an attribute listed twice, in one
-        list or in both, gives a 400 (CDS-18104). A child organization cannot change permissions.
+        Applies the `operations` in the order sent, in one transaction: an `add` operation adds
+        the attribute paths in its `value`, and a `remove` operation removes them. The other
+        permissions stay as they are. Adding an attribute the destination already has, or removing
+        one it does not have, is not an error. An attribute added follows the rules of
+        `DestinationPermission`; one removed only needs a valid path, so a permission can be
+        removed even after a schema change. Returns the full stored list.
+
+        An empty `operations` or `value`, an unknown `op`, an entry that breaks a rule, or an
+        attribute listed more than once across all the operations gives a 400 (CDS-18104). A
+        child organization cannot change permissions.
 
         <br><b>Scope required:</b> `destination:update`
       operationId: patchDestinationPermissions
@@ -2498,10 +2501,20 @@ paths:
               addOneRemoveOne:
                 summary: Add the theme, and remove the email
                 value:
-                  add:
-                    - attribute: application_data.mobile_app.theme
-                  remove:
-                    - attribute: identity_attributes.email
+                  operations:
+                    - op: add
+                      value:
+                        - application_data.mobile_app.theme
+                    - op: remove
+                      value:
+                        - identity_attributes.email
+              addOne:
+                summary: Add only the loyalty tier
+                value:
+                  operations:
+                    - op: add
+                      value:
+                        - traits.loyalty_tier
       responses:
         '200':
           description: Permissions changed. The body is the full stored list.
@@ -2511,8 +2524,8 @@ paths:
                 $ref: '#/components/schemas/DestinationPermissionList'
               example:
                 permissions:
-                  - attribute: application_data.mobile_app.theme
-                  - attribute: traits.loyalty_tier
+                  - application_data.mobile_app.theme
+                  - traits.loyalty_tier
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2521,98 +2534,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/DestinationNotFound'
-        '500':
-          $ref: '#/components/responses/InternalServerError'
-
-  /templates/destinations:
-    get:
-      tags: [Templates]
-      summary: Get the destination templates
-      description: |
-        The types a destination can have, each with the fields of its `endpoint` and the auth
-        methods it takes, so a console can build its form. The templates are fixed in CDS: they
-        are the same for every organization. A child organization reads them with
-        `org:destination:view`.
-
-        <br><b>Scope required:</b> `destination:view`
-      operationId: getDestinationTemplates
-      responses:
-        '200':
-          description: The destination templates, one per destination type.
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/DestinationTemplate'
-              examples:
-                webhook:
-                  summary: The `WEBHOOK` template. The `MI_INTEGRATOR` template has the same shape.
-                  value:
-                    - type: WEBHOOK
-                      display_name: Webhook
-                      description: An HTTPS endpoint of the organization's own app or service.
-                      endpoint:
-                        fields:
-                          - name: url
-                            value_type: uri
-                            required: true
-                            secret: false
-                            description: Absolute `https` URL that receives the data.
-                          - name: headers
-                            value_type: map
-                            required: false
-                            secret: false
-                            description: Extra headers sent with every request, at most 20.
-                          - name: timeout_ms
-                            value_type: integer
-                            required: false
-                            secret: false
-                            default: 10000
-                            description: Request timeout in milliseconds, 1000 to 30000.
-                        auth_types:
-                          - type: NONE
-                            fields: []
-                            description: No credentials are sent.
-                          - type: API_KEY
-                            fields:
-                              - name: header
-                                value_type: string
-                                required: false
-                                secret: false
-                                default: X-API-Key
-                                description: Name of the header that carries the key.
-                              - name: value
-                                value_type: string
-                                required: true
-                                secret: true
-                                description: The API key.
-                            description: An API key in a header.
-                          - type: BEARER
-                            fields:
-                              - name: token
-                                value_type: string
-                                required: true
-                                secret: true
-                                description: 'The token sent as `Authorization: Bearer <token>`.'
-                            description: A fixed bearer token.
-                          - type: BASIC
-                            fields:
-                              - name: username
-                                value_type: string
-                                required: true
-                                secret: false
-                                description: The user name.
-                              - name: password
-                                value_type: string
-                                required: true
-                                secret: true
-                                description: The password.
-                            description: HTTP basic authentication.
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -4641,42 +4562,34 @@ components:
     DestinationPermissions:
       type: array
       description: |
-        The attributes a destination may receive, one entry per attribute; responses sort by
-        `attribute`. Being listed is the permission: there is no `read` or `write`, because a
-        destination only receives data. Deny by default: an attribute not listed is never sent.
-        The same attribute listed twice gives a 400 (CDS-18104). When a schema attribute is
-        deleted, its permissions are removed with it.
+        The attributes a destination may receive, as a list of attribute paths; responses sort
+        them alphabetically. Being listed is the permission: there is no `read` or `write`,
+        because a destination only receives data. Deny by default: an attribute not listed is
+        never sent. The same attribute listed twice gives a 400 (CDS-18104). When a schema
+        attribute is deleted, its permissions are removed with it.
       items:
         $ref: '#/components/schemas/DestinationPermission'
       example:
-        - attribute: identity_attributes.email
-        - attribute: traits.loyalty_tier
+        - identity_attributes.email
+        - traits.loyalty_tier
 
     DestinationPermission:
-      type: object
-      additionalProperties: false
+      type: string
+      minLength: 1
+      maxLength: 255
+      pattern: '^((identity_attributes|traits)\.[^.]+|application_data\.[^.]+\.[^.]+)$'
       description: |
-        One attribute a destination may receive. A `writeOnly` attribute cannot be listed: CDS
-        never reads it out, so it can never be sent (400, CDS-18104).
+        One attribute a destination may receive: the full path of a top-level attribute that
+        exists in the profile schema of the organization, `identity_attributes.<name>`,
+        `traits.<name>` or `application_data.<application_identifier>.<name>`. A complex
+        attribute such as `traits.address` covers its sub-attributes. A `writeOnly` attribute
+        cannot be listed: CDS never reads it out, so it can never be sent (400, CDS-18104).
 
         A permission follows its schema attribute, as for sources: after a rename it is returned
         with the new path, and after a change to `writeOnly` it is left out. A permission whose
         attribute is renamed to a path this pattern does not allow is not returned either. These
         changes come from the schema, so they do not change the destination's `updated_at`.
-      required:
-        - attribute
-      properties:
-        attribute:
-          type: string
-          minLength: 1
-          maxLength: 255
-          pattern: '^((identity_attributes|traits)\.[^.]+|application_data\.[^.]+\.[^.]+)$'
-          description: |
-            The full path of a top-level attribute that exists in the profile schema of the
-            organization: `identity_attributes.<name>`, `traits.<name>` or
-            `application_data.<application_identifier>.<name>`. A complex attribute such as
-            `traits.address` covers its sub-attributes.
-          example: traits.loyalty_tier
+      example: traits.loyalty_tier
 
     DestinationPermissionList:
       type: object
@@ -4692,136 +4605,42 @@ components:
     DestinationPermissionPatch:
       type: object
       additionalProperties: false
-      minProperties: 1
       description: |
-        The body of `PATCH /destinations/{destinationId}/permissions`. Send at least one of
-        `add` and `remove`, and neither empty. An attribute may appear only once across both.
+        The body of `PATCH /destinations/{destinationId}/permissions`: a list of operations,
+        applied in the order sent, in one transaction. An attribute may appear only once across
+        all the operations.
+      required:
+        - operations
       properties:
-        add:
+        operations:
           type: array
           minItems: 1
-          description: The attributes to add, with the rules of `DestinationPermission`.
           items:
-            $ref: '#/components/schemas/DestinationPermission'
-        remove:
+            $ref: '#/components/schemas/DestinationPermissionOperation'
+
+    DestinationPermissionOperation:
+      type: object
+      additionalProperties: false
+      description: |
+        One change to the permissions of a destination. `add` adds the attribute paths in
+        `value`, with the rules of `DestinationPermission`. `remove` removes them; each needs a
+        valid path, but need not be in the profile schema any more, nor be a permission of the
+        destination.
+      required:
+        - op
+        - value
+      properties:
+        op:
+          type: string
+          enum: [add, remove]
+          description: What to do with the attribute paths in `value`.
+          example: add
+        value:
           type: array
           minItems: 1
-          description: |
-            The attributes to remove. Each needs a valid path, but need not be in the profile
-            schema any more, nor be a permission of the destination.
+          description: The attribute paths to add or remove.
           items:
             $ref: '#/components/schemas/DestinationPermission'
-
-    DestinationTemplate:
-      type: object
-      description: |
-        One destination type, with the fields of its `endpoint` and the auth methods it takes. An
-        item of `GET /templates/destinations`.
-      required:
-        - type
-        - display_name
-        - description
-        - endpoint
-      properties:
-        type:
-          $ref: '#/components/schemas/DestinationType'
-        display_name:
-          type: string
-          example: Webhook
-        description:
-          type: string
-          example: An HTTPS endpoint of the organization's own app or service.
-        endpoint:
-          $ref: '#/components/schemas/DestinationTemplateEndpoint'
-
-    DestinationTemplateEndpoint:
-      type: object
-      description: The `endpoint` of a destination type, in the same shape as the destination's.
-      required:
-        - fields
-        - auth_types
-      properties:
-        fields:
-          type: array
-          description: The fields of the type's `endpoint` besides `auth`.
-          items:
-            $ref: '#/components/schemas/DestinationTemplateField'
-        auth_types:
-          type: array
-          description: The auth methods the type takes, one per `endpoint.auth.type`.
-          items:
-            $ref: '#/components/schemas/DestinationTemplateAuth'
-
-    DestinationTemplateAuth:
-      type: object
-      description: One auth method a destination type takes, with its fields.
-      required:
-        - type
-        - fields
-      properties:
-        type:
-          type: string
-          enum:
-            - NONE
-            - API_KEY
-            - BEARER
-            - BASIC
-            - OAUTH2_CLIENT_CREDENTIALS
-          description: The `type` of the `endpoint.auth` object.
-          example: API_KEY
-        fields:
-          type: array
-          description: The fields of the `endpoint.auth` object besides `type`; `[]` for `NONE`.
-          items:
-            $ref: '#/components/schemas/DestinationTemplateField'
-        description:
-          type: string
-          description: What the method is, and when it is allowed.
-          example: Only when `deployment` is `ON_PREM`.
-
-    DestinationTemplateField:
-      type: object
-      description: |
-        One field of an `endpoint` or `endpoint.auth` object, for a console to build its form.
-      required:
-        - name
-        - value_type
-        - required
-        - secret
-      properties:
-        name:
-          type: string
-          description: The field's key in the object.
-          example: url
-        value_type:
-          type: string
-          enum:
-            - string
-            - uri
-            - integer
-            - boolean
-            - enum
-            - map
-          description: The kind of value. `map` is an object of string values.
-          example: uri
-        required:
-          type: boolean
-          description: Whether the field must be sent.
-          example: true
-        secret:
-          type: boolean
-          description: Whether the field is a secret, which is write-only and never returned.
-          example: false
-        enum:
-          type: array
-          description: The allowed values. Present only when `value_type` is `enum`.
-          items:
-            type: string
-        default:
-          description: The value used when the field is left out. Present only when there is one.
-        description:
-          type: string
-          example: Absolute `https` URL that receives the data.
 
     ConsentCategoryRequest:
       type: object
