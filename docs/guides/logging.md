@@ -230,6 +230,17 @@ Consent, configuration, identity resolution, and organizations:
 | `organization_access_policy.<action>` | `/organizations/access-policies` | |
 | `service_credentials.sync` | `POST /service-credentials/sync` | |
 
+Sources:
+
+| Event | Operation | Details |
+|---|---|---|
+| `source.create` | `POST /sources` | |
+| `source.update` | `PATCH /sources/{sourceId}` | |
+| `source.delete` | `DELETE /sources/{sourceId}` | |
+| `source_api_key.create` | `POST /sources/rotate-key?source_id=` | `source_id` |
+| `source_api_key.delete` | `DELETE /sources/rotate-key/{keyId}` | |
+| `source_permission.update` | `PUT` and `PATCH /sources/{sourceId}/permissions` | |
+
 ## For developers
 
 The framework is in `internal/system`:

@@ -238,6 +238,38 @@ func TestIsValidOrgHandle(t *testing.T) {
 	}
 }
 
+func TestParseUUID(t *testing.T) {
+	const sampleUUID = "3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90"
+	tests := []struct {
+		name  string
+		input string
+		want  string
+		ok    bool
+	}{
+		{"lower case", sampleUUID, sampleUUID, true},
+		{"upper case is returned in lower case", strings.ToUpper(sampleUUID), sampleUUID, true},
+		{"mixed case", "3F6c2A1e-8b4D-4c7a-9E2f-1d5b6A7c8e90", sampleUUID, true},
+		{"braces", "{" + sampleUUID + "}", "", false},
+		{"urn form", "urn:uuid:" + sampleUUID, "", false},
+		{"no dashes", strings.ReplaceAll(sampleUUID, "-", ""), "", false},
+		{"one character short", sampleUUID[:35], "", false},
+		{"one character long", sampleUUID + "0", "", false},
+		{"not hex", "3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e9g", "", false},
+		{"dashes in the wrong place", "3f6c2a1e8-b4d-4c7a-9e2f-1d5b6a7c8e90", "", false},
+		{"spaces around it", " " + sampleUUID[1:], "", false},
+		{"empty", "", "", false},
+		{"a name", "mobile-app", "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := ParseUUID(tc.input)
+			if ok != tc.ok || got != tc.want {
+				t.Errorf("ParseUUID(%q) = (%q, %v), want (%q, %v)", tc.input, got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
 func TestHandleErrorWritesServerErrorForOtherErrors(t *testing.T) {
 	recorder := httptest.NewRecorder()
 

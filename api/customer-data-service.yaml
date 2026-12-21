@@ -1498,7 +1498,7 @@ paths:
       description: |
         Registers a data source, optionally with its attribute `permissions`, in one
         transaction: if anything is invalid, nothing is created. Omitted `permissions` means the
-        source can read and write nothing. The 201 carries the source's first API key in
+        source can write nothing. The 201 carries the source's first API key in
         `api_keys`: one entry, with `latest: true` and its `key_value`, which is returned only this
         once. A child organization cannot add a source.
 
@@ -1512,22 +1512,16 @@ paths:
               $ref: '#/components/schemas/SourceRequest'
             examples:
               withPermissions:
-                summary: An application source with permissions on all three kinds of attribute
+                summary: An application source with permissions on traits and application data
                 value:
                   name: Mobile App
                   type: APPLICATION
                   description: Events from the iOS and Android apps
                   icon_url: https://cdn.example.com/icons/mobile.png
                   permissions:
-                    - attribute: identity_attributes.email
-                      read: true
-                      write: false
-                    - attribute: traits.loyalty_tier
-                      read: true
-                      write: true
-                    - attribute: application_data.mobile_app.theme
-                      read: true
-                      write: true
+                    - traits.preferred_language
+                    - traits.loyalty_tier
+                    - application_data.mobile_app.theme
               withoutPermissions:
                 summary: A webhook source with no icon and no permissions
                 value:
@@ -1556,15 +1550,9 @@ paths:
                     description: Events from the iOS and Android apps
                     icon_url: https://cdn.example.com/icons/mobile.png
                     permissions:
-                      - attribute: application_data.mobile_app.theme
-                        read: true
-                        write: true
-                      - attribute: identity_attributes.email
-                        read: true
-                        write: false
-                      - attribute: traits.loyalty_tier
-                        read: true
-                        write: true
+                      - application_data.mobile_app.theme
+                      - traits.loyalty_tier
+                      - traits.preferred_language
                     api_keys:
                       - key_id: 5b1e9c3a-7d2f-4e8b-9a6c-2f4d8e1b7c35
                         latest: true
@@ -1667,15 +1655,9 @@ paths:
                     description: Events from the iOS and Android apps
                     icon_url: https://cdn.example.com/icons/mobile.png
                     permissions:
-                      - attribute: application_data.mobile_app.theme
-                        read: true
-                        write: true
-                      - attribute: identity_attributes.email
-                        read: true
-                        write: false
-                      - attribute: traits.loyalty_tier
-                        read: true
-                        write: true
+                      - application_data.mobile_app.theme
+                      - traits.loyalty_tier
+                      - traits.preferred_language
                     created_at: '2026-11-25T06:00:00Z'
                     updated_at: '2026-11-25T06:00:00Z'
                 withoutPermissions:
@@ -1724,9 +1706,7 @@ paths:
                 summary: Replace the whole permission list
                 value:
                   permissions:
-                    - attribute: traits.loyalty_tier
-                      read: true
-                      write: false
+                    - traits.loyalty_tier
               removePermissions:
                 summary: Remove every permission
                 value:
@@ -1748,9 +1728,7 @@ paths:
                     description: Events from the iOS and Android apps
                     icon_url: https://cdn.example.com/icons/mobile.png
                     permissions:
-                      - attribute: traits.loyalty_tier
-                        read: true
-                        write: false
+                      - traits.loyalty_tier
                     created_at: '2026-11-25T06:00:00Z'
                     updated_at: '2026-12-01T09:45:00Z'
         '400':
@@ -1769,11 +1747,12 @@ paths:
       tags: [Sources]
       summary: Delete source
       description: |
-        Deletes the source, its API keys and its attribute permissions, so its keys stop working
-        at once. The profiles it wrote are not changed.
+        Deletes the source's API keys and attribute permissions, so its keys stop working at once,
+        and keeps the source as deleted: it is no longer returned, and its name can be used again.
+        The profiles it wrote are not changed.
 
         The call is idempotent: deleting a source that does not exist also returns a 204. A
-        `sourceId` that is not a UUID gives a 400.
+        `sourceId` that is not a UUID gives a 400. A child organization cannot delete a source.
 
         <br><b>Scope required:</b> `source:delete`
       operationId: deleteSource
@@ -1925,7 +1904,7 @@ paths:
       tags: [Sources]
       summary: Get the attribute permissions of a source
       description: |
-        Every permission of the source in one list, sorted by `attribute`;
+        Every permission of the source in one list of attribute paths, sorted alphabetically;
         `{"permissions": []}` when it has none.
 
         <br><b>Scope required:</b> `source:view`
@@ -1939,18 +1918,12 @@ paths:
                 $ref: '#/components/schemas/SourcePermissionList'
               examples:
                 someAttributes:
-                  summary: A source with permissions on all three kinds of attribute
+                  summary: A source with permissions on traits and application data
                   value:
                     permissions:
-                      - attribute: application_data.mobile_app.theme
-                        read: true
-                        write: true
-                      - attribute: identity_attributes.email
-                        read: true
-                        write: false
-                      - attribute: traits.loyalty_tier
-                        read: true
-                        write: true
+                      - application_data.mobile_app.theme
+                      - traits.loyalty_tier
+                      - traits.preferred_language
                 none:
                   summary: A source with no permissions
                   value:
@@ -1969,7 +1942,7 @@ paths:
       tags: [Sources]
       summary: Replace the attribute permissions of a source
       description: |
-        Replaces all the permissions with the list sent, in one transaction;
+        Replaces all the permissions with the list of attribute paths sent, in one transaction;
         `{"permissions": []}` removes them all. Returns the stored list. A child organization
         cannot change permissions.
 
@@ -1986,12 +1959,8 @@ paths:
                 summary: Replace the permissions with these two
                 value:
                   permissions:
-                    - attribute: traits.loyalty_tier
-                      read: true
-                      write: true
-                    - attribute: identity_attributes.email
-                      read: true
-                      write: false
+                    - traits.loyalty_tier
+                    - traits.preferred_language
               removeAll:
                 summary: Remove every permission
                 value:
@@ -2005,12 +1974,8 @@ paths:
                 $ref: '#/components/schemas/SourcePermissionList'
               example:
                 permissions:
-                  - attribute: identity_attributes.email
-                    read: true
-                    write: false
-                  - attribute: traits.loyalty_tier
-                    read: true
-                    write: true
+                  - traits.loyalty_tier
+                  - traits.preferred_language
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2025,10 +1990,16 @@ paths:
       tags: [Sources]
       summary: Change some attribute permissions of a source
       description: |
-        Changes only the attributes sent, in one transaction: a new attribute is added, a listed
-        one gets the new `read` and `write`, and one sent with `read: false` and `write: false`
-        is removed. Attributes not sent stay as they are. The list must not be empty. Returns
-        the full stored list. A child organization cannot change permissions.
+        Applies the `operations` in the order sent, in one transaction: an `add` operation adds
+        the attribute paths in its `value`, and a `remove` operation removes them. The other
+        permissions stay as they are. Adding an attribute the source already has, or removing one
+        it does not have, is not an error. An attribute added follows the rules of
+        `SourcePermission`; one removed only needs a valid path, so a permission can be removed
+        even after a schema change. Returns the full stored list.
+
+        A missing or empty `operations`, an unknown `op` or an empty `value` gives a 400
+        (CDS-18001). A path that breaks a rule, or an attribute listed more than once across all
+        the operations, gives a 400 (CDS-18004). A child organization cannot change permissions.
 
         <br><b>Scope required:</b> `source:update`
       operationId: patchSourcePermissions
@@ -2037,23 +2008,25 @@ paths:
         content:
           application/json:
             schema:
-              allOf:
-                - $ref: '#/components/schemas/SourcePermissionList'
-                - type: object
-                  properties:
-                    permissions:
-                      minItems: 1
+              $ref: '#/components/schemas/SourcePermissionPatch'
             examples:
               addOneRemoveOne:
-                summary: Add write access to the theme, and remove the email
+                summary: Add the theme, and remove the preferred language
                 value:
-                  permissions:
-                    - attribute: application_data.mobile_app.theme
-                      read: true
-                      write: true
-                    - attribute: identity_attributes.email
-                      read: false
-                      write: false
+                  operations:
+                    - op: add
+                      value:
+                        - application_data.mobile_app.theme
+                    - op: remove
+                      value:
+                        - traits.preferred_language
+              addOne:
+                summary: Add only the preferred language
+                value:
+                  operations:
+                    - op: add
+                      value:
+                        - traits.preferred_language
       responses:
         '200':
           description: Permissions changed. The body is the full stored list.
@@ -2063,12 +2036,8 @@ paths:
                 $ref: '#/components/schemas/SourcePermissionList'
               example:
                 permissions:
-                  - attribute: application_data.mobile_app.theme
-                    read: true
-                    write: true
-                  - attribute: traits.loyalty_tier
-                    read: true
-                    write: true
+                  - application_data.mobile_app.theme
+                  - traits.loyalty_tier
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -3775,7 +3744,9 @@ components:
       type: string
       minLength: 1
       maxLength: 255
-      description: Display name, 1 to 255 characters after trimming, unique in the organization.
+      description: >-
+        Display name, 1 to 255 characters after trimming, unique among the organization's sources
+        that are not deleted.
       example: Mobile App
 
     SourceDescription:
@@ -3797,11 +3768,9 @@ components:
       enum:
         - WEBHOOK
         - APPLICATION
-        - IDENTITY_PROVIDER
       description: |
         The kind of source, fixed when it is created: `WEBHOOK` (a system that pushes data over
-        HTTP, such as a CRM), `APPLICATION` (a web or mobile app of the organization) or
-        `IDENTITY_PROVIDER`.
+        HTTP, such as a CRM) or `APPLICATION` (a web or mobile app of the organization).
       example: APPLICATION
 
     Source:
@@ -3966,59 +3935,84 @@ components:
           items:
             $ref: '#/components/schemas/SourceApiKeyEntry'
 
-    SourcePermissions:
-      type: array
-      description: |
-        What a source may read and write, one entry per attribute; responses
-        sort by `attribute`. Deny by default: an attribute not listed can be neither read nor
-        written. An entry with `read: false` and `write: false` grants nothing and is not
-        stored. When a schema attribute is deleted, its permissions are removed with it.
-      items:
-        $ref: '#/components/schemas/SourcePermission'
-      example:
-        - attribute: identity_attributes.email
-          read: true
-          write: false
-        - attribute: traits.loyalty_tier
-          read: true
-          write: true
-
-    SourcePermission:
+    SourcePermissionPatch:
       type: object
       additionalProperties: false
       description: |
-        What a source may do with one attribute. `write` needs `read`, except for a `writeOnly`
-        attribute, which takes no `read`. Identity attributes and `readOnly` attributes cannot
-        get `write`.
+        The body of `PATCH /sources/{sourceId}/permissions`: a list of operations, applied in the
+        order sent, in one transaction. An attribute may appear only once across all the
+        operations.
       required:
-        - attribute
-        - read
-        - write
+        - operations
       properties:
-        attribute:
+        operations:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/SourcePermissionOperation'
+
+    SourcePermissionOperation:
+      type: object
+      additionalProperties: false
+      description: |
+        One change to the permissions of a source. `add` adds the attribute paths in `value`,
+        with the rules of `SourcePermission`. `remove` removes them; each needs a valid path, but
+        need not be in the profile schema any more, nor be a permission of the source.
+      required:
+        - op
+        - value
+      properties:
+        op:
           type: string
-          minLength: 1
-          maxLength: 255
-          pattern: '^((identity_attributes|traits)\.[^.]+|application_data\.[^.]+\.[^.]+)$'
-          description: |
-            The full path of a top-level attribute that exists in the profile schema of the
-            organization: `identity_attributes.<name>`, `traits.<name>` or
-            `application_data.<application_identifier>.<name>`. A complex attribute such as
-            `traits.address` covers its sub-attributes.
-          example: traits.loyalty_tier
-        read:
-          type: boolean
-          description: The source may see the attribute in the profiles it reads.
-          example: true
-        write:
-          type: boolean
-          description: The source may add, change or remove the attribute.
-          example: true
+          enum: [add, remove]
+          description: What to do with the attribute paths in `value`.
+          example: add
+        value:
+          type: array
+          minItems: 1
+          description: The attribute paths to add or remove.
+          items:
+            $ref: '#/components/schemas/SourcePermission'
+
+    SourcePermissions:
+      type: array
+      description: |
+        The attributes a source may write, as a list of attribute paths; responses sort them
+        alphabetically. Being listed is the permission: there is no `read` or `write`, because a
+        source only writes. Deny by default: an attribute not listed cannot be written. The
+        same attribute listed twice gives a 400 (CDS-18004). When a schema attribute is deleted,
+        its permissions are removed with it.
+      items:
+        $ref: '#/components/schemas/SourcePermission'
+      example:
+        - traits.loyalty_tier
+        - traits.preferred_language
+
+    SourcePermission:
+      type: string
+      minLength: 1
+      maxLength: 255
+      pattern: '^((identity_attributes|traits)\.[^.]+|application_data\.[^.]+\.[^.]+)$'
+      description: |
+        One attribute a source may add, change or remove: the full path of a top-level attribute
+        that exists in the profile schema of the organization, `traits.<name>` or
+        `application_data.<application_identifier>.<name>`. A complex attribute such as
+        `traits.address` covers its sub-attributes. Identity attributes and `readOnly` attributes
+        cannot be listed, because a source cannot write them (400, CDS-18004); the pattern
+        matches `identity_attributes.<name>` only so that this rule can name them. A `writeOnly`
+        attribute can.
+
+        A permission follows its schema attribute: after a rename it is returned with the new
+        path, and after a change to `readOnly` it is left out. A permission whose attribute is
+        renamed to a path this pattern does not allow is not returned either. These changes come
+        from the schema, so they do not change the source's `updated_at`.
+      example: traits.loyalty_tier
 
     SourcePermissionList:
       type: object
       additionalProperties: false
-      description: The body and response of `/sources/{sourceId}/permissions`.
+      description: |
+        The body of `PUT` and the response of `/sources/{sourceId}/permissions`.
       required:
         - permissions
       properties:

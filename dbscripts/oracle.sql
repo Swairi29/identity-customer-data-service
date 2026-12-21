@@ -300,5 +300,52 @@ BEGIN
         CONSTRAINT uq_background_jobs_key UNIQUE (job_type, job_key)
     )~');
     ddl('CREATE INDEX idx_background_jobs_tree ON background_jobs (primary_org_id, job_type)');
+
+    -- Sources: the systems that send data to CDS, such as a webhook or an application. A name is unique among the
+    -- organization's sources that are not deleted; Oracle compares text case-sensitively. A deleted source keeps
+    -- its row, with deleted_at set. Timestamps are set by CDS, in UTC.
+    ddl(q'~CREATE TABLE sources
+    (
+        source_id   VARCHAR2(36 CHAR) NOT NULL PRIMARY KEY,
+        org_id      VARCHAR2(255 CHAR) NOT NULL,
+        name        VARCHAR2(255 CHAR) NOT NULL,
+        type        VARCHAR2(32 CHAR) NOT NULL,
+        description VARCHAR2(1024 CHAR) NOT NULL,
+        icon_url    VARCHAR2(2048 CHAR),
+        created_at  TIMESTAMP(6) WITH TIME ZONE NOT NULL,
+        updated_at  TIMESTAMP(6) WITH TIME ZONE NOT NULL,
+        deleted_at  TIMESTAMP(6) WITH TIME ZONE
+    )~');
+    -- Oracle has no partial index: a deleted source's key is all NULL, and an all-NULL key is not indexed.
+    ddl(q'~CREATE UNIQUE INDEX uq_sources_org_id_name ON sources
+        (CASE WHEN deleted_at IS NULL THEN org_id END, CASE WHEN deleted_at IS NULL THEN name END)~');
+    ddl('CREATE INDEX idx_sources_org_id_created ON sources (org_id, created_at DESC)');
+
+    -- The API keys of a source, one or two of them. Only the hex SHA-256 of a key is stored, never the key itself.
+    ddl(q'~CREATE TABLE source_api_keys
+    (
+        key_id     VARCHAR2(36 CHAR) NOT NULL PRIMARY KEY,
+        source_id  VARCHAR2(36 CHAR) NOT NULL REFERENCES sources (source_id) ON DELETE CASCADE,
+        org_id     VARCHAR2(255 CHAR) NOT NULL,
+        key_hash   CHAR(64) NOT NULL,
+        created_at TIMESTAMP(6) WITH TIME ZONE NOT NULL,
+        CONSTRAINT uq_source_api_keys_hash UNIQUE (key_hash)
+    )~');
+    ddl('CREATE INDEX idx_source_api_keys_source_id ON source_api_keys (source_id)');
+
+    -- The attributes a source may write, one row per top-level schema attribute. An attribute without a row is
+    -- denied. A row goes with its source, and with its schema attribute when that is deleted.
+    -- The attribute's path is not stored: a read takes its name and mutability from the schema attribute, so a
+    -- rename or a mutability change of the attribute shows at once.
+    ddl(q'~CREATE TABLE source_attribute_permissions
+    (
+        source_id    VARCHAR2(36 CHAR) NOT NULL REFERENCES sources (source_id) ON DELETE CASCADE,
+        attribute_id VARCHAR2(255 CHAR) NOT NULL REFERENCES profile_schema (attribute_id) ON DELETE CASCADE,
+        org_id       VARCHAR2(255 CHAR) NOT NULL,
+        CONSTRAINT pk_source_attribute_permissions PRIMARY KEY (source_id, attribute_id)
+    )~');
+    -- A schema attribute delete finds the permissions of the attribute through this index, not by scanning the
+    -- table and locking it.
+    ddl('CREATE INDEX idx_source_attribute_permissions_attribute_id ON source_attribute_permissions (attribute_id)');
 END;
 /

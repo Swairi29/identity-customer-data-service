@@ -304,3 +304,52 @@ CREATE TABLE IF NOT EXISTS background_jobs
     CONSTRAINT uq_background_jobs_key UNIQUE (job_type, job_key),
     INDEX idx_background_jobs_tree (primary_org_id, job_type)
 );
+
+-- Sources: the systems that send data to CDS, such as a webhook or an application. A deleted source keeps its
+-- row, with deleted_at set, and frees its name: the name is unique among the sources that are not deleted.
+-- utf8mb4_bin makes the name case-sensitive. Timestamps are set by CDS, in UTC.
+CREATE TABLE IF NOT EXISTS sources
+(
+    source_id   VARCHAR(36)   NOT NULL PRIMARY KEY,
+    org_id      VARCHAR(255)  NOT NULL,
+    name        VARCHAR(255)  NOT NULL,
+    type        VARCHAR(32)   NOT NULL,
+    description VARCHAR(1024) NOT NULL,
+    icon_url    VARCHAR(2048),
+    created_at  DATETIME(6)   NOT NULL,
+    updated_at  DATETIME(6)   NOT NULL,
+    deleted_at  DATETIME(6),
+    -- MySQL has no partial index: the name part is NULL for a deleted source, and NULLs do not clash.
+    UNIQUE INDEX uq_sources_org_id_name (org_id, (CASE WHEN deleted_at IS NULL THEN name END)),
+    INDEX idx_sources_org_id_created (org_id, created_at DESC)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- The API keys of a source, one or two of them. Only the hex SHA-256 of a key is stored, never the key itself.
+CREATE TABLE IF NOT EXISTS source_api_keys
+(
+    key_id     VARCHAR(36)  NOT NULL PRIMARY KEY,
+    source_id  VARCHAR(36)  NOT NULL,
+    org_id     VARCHAR(255) NOT NULL,
+    key_hash   CHAR(64)     NOT NULL,
+    created_at DATETIME(6)  NOT NULL,
+    CONSTRAINT fk_source_api_keys_source
+        FOREIGN KEY (source_id) REFERENCES sources (source_id) ON DELETE CASCADE,
+    CONSTRAINT uq_source_api_keys_hash UNIQUE (key_hash),
+    INDEX idx_source_api_keys_source_id (source_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+-- The attributes a source may write, one row per top-level schema attribute. An attribute without a row is
+-- denied. A row goes with its source, and with its schema attribute when that is deleted.
+-- The attribute's path is not stored: a read takes its name and mutability from the schema attribute, so a
+-- rename or a mutability change of the attribute shows at once.
+CREATE TABLE IF NOT EXISTS source_attribute_permissions
+(
+    source_id    VARCHAR(36)  NOT NULL,
+    attribute_id VARCHAR(255) NOT NULL,
+    org_id       VARCHAR(255) NOT NULL,
+    PRIMARY KEY (source_id, attribute_id),
+    CONSTRAINT fk_source_permissions_source
+        FOREIGN KEY (source_id) REFERENCES sources (source_id) ON DELETE CASCADE,
+    CONSTRAINT fk_source_permissions_schema
+        FOREIGN KEY (attribute_id) REFERENCES profile_schema (attribute_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

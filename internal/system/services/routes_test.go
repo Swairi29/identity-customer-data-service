@@ -20,11 +20,13 @@ package services
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wso2/identity-customer-data-service/internal/system/constants"
 	"github.com/wso2/identity-customer-data-service/internal/system/log"
 	"github.com/wso2/identity-customer-data-service/internal/system/utils"
 	"github.com/wso2/identity-customer-data-service/test/setup"
@@ -137,6 +139,39 @@ func TestConsentCategoryRoutes(t *testing.T) {
 		{http.MethodPut, "/consent-categories/c-1"},
 		{http.MethodDelete, "/consent-categories/c-1"},
 	})
+}
+
+func TestSourceRoutes(t *testing.T) {
+	setUp(t)
+	service := NewSourceService(http.NewServeMux())
+
+	requireRoutesRequireAuthentication(t, tenantRouter(service.Route), []route{
+		{http.MethodPost, "/sources"},
+		{http.MethodGet, "/sources"},
+		{http.MethodGet, "/sources/s-1"},
+		{http.MethodPatch, "/sources/s-1"},
+		{http.MethodDelete, "/sources/s-1"},
+		{http.MethodPost, "/sources/rotate-key"},
+		{http.MethodGet, "/sources/rotate-key"},
+		{http.MethodDelete, "/sources/rotate-key/k-1"},
+		{http.MethodGet, "/sources/s-1/permissions"},
+		{http.MethodPut, "/sources/s-1/permissions"},
+		{http.MethodPatch, "/sources/s-1/permissions"},
+	})
+
+	// The literal rotate-key paths win over {sourceId}, so each reaches the key handler, not a source handler.
+	base := constants.APIBasePath + "/v1"
+	for path, want := range map[string]string{
+		"POST /sources/rotate-key":       "POST " + base + "/sources/rotate-key",
+		"GET /sources/rotate-key":        "GET " + base + "/sources/rotate-key",
+		"DELETE /sources/rotate-key/k-1": "DELETE " + base + "/sources/rotate-key/{keyId}",
+		"PATCH /sources/rotate-key":      "PATCH " + base + "/sources/{sourceId}",
+		"DELETE /sources/rotate-key":     "DELETE " + base + "/sources/{sourceId}",
+	} {
+		method, rest, _ := strings.Cut(path, " ")
+		_, pattern := service.mux.Handler(httptest.NewRequest(method, base+rest, nil))
+		assert.Equal(t, want, pattern, path)
+	}
 }
 
 func TestAdminConfigRoutes(t *testing.T) {

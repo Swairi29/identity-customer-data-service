@@ -78,6 +78,13 @@ Lightweight, extensible Customer Data Server built to power personalized experie
         - consent_category:update: "internal_cds_consent_category_update"
         - consent_category:delete: "internal_cds_consent_category_delete"
 
+        - source:view: "internal_cds_source_view"
+        - source:create: "internal_cds_source_create"
+        - source:update: "internal_cds_source_update"
+        - source:delete: "internal_cds_source_delete"
+    > The `source` scopes are not yet registered as an API resource in the Identity Server, so a token cannot
+    > carry them yet. See [Sources](docs/concepts/sources.md).
+
 🎯 Include only the scopes you need in your token request.
 
 ```bash

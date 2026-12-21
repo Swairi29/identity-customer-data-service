@@ -389,3 +389,47 @@ CREATE TABLE IF NOT EXISTS background_jobs
     CONSTRAINT uq_background_jobs_key UNIQUE (job_type, job_key)
 );
 CREATE INDEX IF NOT EXISTS idx_background_jobs_tree ON background_jobs (primary_org_id, job_type);
+
+-- Sources: the systems that send data to CDS, such as a webhook or an application. A deleted source keeps its
+-- row, with deleted_at set, and frees its name: the name is unique among the sources that are not deleted.
+-- Timestamps are set by CDS, in UTC.
+CREATE TABLE IF NOT EXISTS sources
+(
+    source_id   VARCHAR(36)   NOT NULL PRIMARY KEY,
+    org_id      VARCHAR(255)  NOT NULL,
+    name        VARCHAR(255)  NOT NULL,
+    type        VARCHAR(32)   NOT NULL,
+    description VARCHAR(1024) NOT NULL,
+    icon_url    VARCHAR(2048),
+    created_at  TIMESTAMPTZ   NOT NULL,
+    updated_at  TIMESTAMPTZ   NOT NULL,
+    deleted_at  TIMESTAMPTZ  
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sources_org_id_name ON sources (org_id, name) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_sources_org_id_created ON sources (org_id, created_at DESC);
+
+-- The API keys of a source, one or two of them. Only the hex SHA-256 of a key is stored, never the key itself.
+CREATE TABLE IF NOT EXISTS source_api_keys
+(
+    key_id     VARCHAR(36)  NOT NULL PRIMARY KEY,
+    source_id  VARCHAR(36)  NOT NULL REFERENCES sources (source_id) ON DELETE CASCADE,
+    org_id     VARCHAR(255) NOT NULL,
+    key_hash   CHAR(64)     NOT NULL,
+    created_at TIMESTAMPTZ  NOT NULL,
+    CONSTRAINT uq_source_api_keys_hash UNIQUE (key_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_source_api_keys_source_id ON source_api_keys (source_id);
+
+-- The attributes a source may write, one row per top-level schema attribute. An attribute without a row is
+-- denied. A row goes with its source, and with its schema attribute when that is deleted.
+-- The attribute's path is not stored: a read takes its name and mutability from the schema attribute, so a
+-- rename or a mutability change of the attribute shows at once.
+CREATE TABLE IF NOT EXISTS source_attribute_permissions
+(
+    source_id    VARCHAR(36)  NOT NULL REFERENCES sources (source_id) ON DELETE CASCADE,
+    attribute_id VARCHAR(255) NOT NULL REFERENCES profile_schema (attribute_id) ON DELETE CASCADE,
+    org_id       VARCHAR(255) NOT NULL,
+    PRIMARY KEY (source_id, attribute_id)
+);
+-- A schema attribute delete finds the permissions of the attribute through this index, not by scanning the table.
+CREATE INDEX IF NOT EXISTS idx_source_attribute_permissions_attribute_id ON source_attribute_permissions (attribute_id);

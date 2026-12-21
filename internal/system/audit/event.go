@@ -49,6 +49,9 @@ const (
 	TargetOrganizationTree             = "organization_tree"
 	TargetOrganizationAccessPolicy     = "organization_access_policy"
 	TargetServiceCredentials           = "service_credentials"
+	TargetSource                       = "source"
+	TargetSourceAPIKey                 = "source_api_key"
+	TargetSourcePermission             = "source_permission"
 )
 
 // Event describes one audited operation. Its name is always "<target type>.<action>", so the name
@@ -139,4 +142,18 @@ var (
 
 	// Service credentials.
 	ServiceCredentialsSync = Event{TargetType: TargetServiceCredentials, Action: ActionSync}
+
+	// Sources. The ID of a new source is not in the path, so the handler sets it with SetTargetID.
+	SourceCreate = Event{TargetType: TargetSource, Action: ActionCreate}
+	SourceUpdate = Event{TargetType: TargetSource, Action: ActionUpdate, IDParam: "sourceId"}
+	SourceDelete = Event{TargetType: TargetSource, Action: ActionDelete, IDParam: "sourceId"}
+
+	// API keys of sources. The source of a new key is in the query, not the path, so the handler adds it as the
+	// source_id detail and sets the ID of the new key with SetTargetID.
+	SourceAPIKeyCreate = Event{TargetType: TargetSourceAPIKey, Action: ActionCreate}
+	SourceAPIKeyDelete = Event{TargetType: TargetSourceAPIKey, Action: ActionDelete, IDParam: "keyId"}
+
+	// Permissions of sources. PUT and PATCH both change the permissions, so both record this event; the target ID
+	// is the source.
+	SourcePermissionUpdate = Event{TargetType: TargetSourcePermission, Action: ActionUpdate, IDParam: "sourceId"}
 )
