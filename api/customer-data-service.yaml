@@ -2485,9 +2485,9 @@ paths:
         `DestinationPermission`; one removed only needs a valid path, so a permission can be
         removed even after a schema change. Returns the full stored list.
 
-        An empty `operations` or `value`, an unknown `op`, an entry that breaks a rule, or an
-        attribute listed more than once across all the operations gives a 400 (CDS-18104). A
-        child organization cannot change permissions.
+        A missing or empty `operations`, an unknown `op` or an empty `value` gives a 400
+        (CDS-18101). A path that breaks a rule, or an attribute listed more than once across all
+        the operations, gives a 400 (CDS-18104). A child organization cannot change permissions.
 
         <br><b>Scope required:</b> `destination:update`
       operationId: patchDestinationPermissions
