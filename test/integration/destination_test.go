@@ -133,6 +133,37 @@ func Test_Destination(t *testing.T) {
 		requireSourceError(t, err, errors2.DestinationAlreadyExists.Code)
 	})
 
+	t.Run("Update", func(t *testing.T) {
+		org := destinationTestOrg(t)
+		body := `{"name": %q, "type": "WEBHOOK", "description": "d", "enabled": false,
+			"icon_url": "https://cdn.example.com/icons/loyalty.png",
+			"endpoint": {"url": "https://a.example", "auth": {"type": "BEARER", "token": "example-token-1"}}}`
+		destination, err := svc.AddDestination(ctx, org, destinationRequest(t, fmt.Sprintf(body, "Loyalty webhook")))
+		require.NoError(t, err)
+		_, err = svc.AddDestination(ctx, org, destinationRequest(t, fmt.Sprintf(body, "Taken")))
+		require.NoError(t, err)
+
+		// The rename fails on the unique index after the other fields are written: the whole update rolls back.
+		_, err = svc.PatchDestination(ctx, org, destination.DestinationID,
+			destinationPatch(t, `{"name": "Taken", "enabled": true}`))
+		requireSourceError(t, err, errors2.DestinationAlreadyExists.Code)
+		got, err := svc.GetDestination(ctx, org, destination.DestinationID)
+		require.NoError(t, err)
+		assert.Equal(t, destination.DestinationDetails, *got, "nothing changed")
+
+		before := destinationSecret(t, destination.DestinationID)
+		updated, err := svc.PatchDestination(ctx, org, destination.DestinationID, destinationPatch(t,
+			`{"enabled": true, "icon_url": null,
+			"endpoint": {"auth": {"type": "BEARER", "token": "example-token-2"}}}`))
+		require.NoError(t, err)
+		got, err = svc.GetDestination(ctx, org, destination.DestinationID)
+		require.NoError(t, err)
+		assert.Equal(t, updated.DestinationDetails, *got, "every column, the times to the microsecond")
+		assert.True(t, got.Enabled, "a boolean changed from false to true")
+		assert.Equal(t, 1, destinationRows(t, "icon_url IS NULL", destination.DestinationID), "null removes the icon")
+		assert.NotEqual(t, before, destinationSecret(t, destination.DestinationID), "the secret is sealed again")
+	})
+
 	t.Run("Names", func(t *testing.T) {
 		org := destinationTestOrg(t)
 		body := `{"name": %q, "type": "WEBHOOK", "description": "d", "endpoint": {"url": "https://a.example"}}`
@@ -157,6 +188,25 @@ func destinationRequest(t *testing.T, body string) model.DestinationRequest {
 	var req model.DestinationRequest
 	require.NoError(t, json.Unmarshal([]byte(body), &req), body)
 	return req
+}
+
+// destinationPatch is a PATCH /destinations/{destinationId} body, decoded from JSON as the handler does.
+func destinationPatch(t *testing.T, body string) model.DestinationPatch {
+	t.Helper()
+	var patch model.DestinationPatch
+	require.NoError(t, json.Unmarshal([]byte(body), &patch), body)
+	return patch
+}
+
+// destinationSecret returns the sealed secret of the destination as stored.
+func destinationSecret(t *testing.T, destinationID string) string {
+	t.Helper()
+	query, args, err := database.Rebind(suiteDBType,
+		"SELECT auth_secret FROM destinations WHERE destination_id = $1", []interface{}{destinationID})
+	require.NoError(t, err)
+	var secret string
+	require.NoError(t, suiteDB.QueryRow(query, args...).Scan(&secret))
+	return secret
 }
 
 // destinationRows counts the rows of the destination that match the condition.

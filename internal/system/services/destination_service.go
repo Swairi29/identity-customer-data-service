@@ -45,6 +45,8 @@ func NewDestinationService(mux *http.ServeMux) *DestinationService {
 	s.mux.HandleFunc("POST "+base+"/destinations", audit.Wrap(audit.DestinationCreate, s.handler.AddDestination))
 	s.mux.HandleFunc("GET "+base+"/destinations", s.handler.GetAllDestinations)
 	s.mux.HandleFunc("GET "+base+"/destinations/{destinationId}", s.handler.GetDestination)
+	s.mux.HandleFunc("PATCH "+base+"/destinations/{destinationId}",
+		audit.Wrap(audit.DestinationUpdate, s.handler.PatchDestination))
 	s.mux.HandleFunc("DELETE "+base+"/destinations/{destinationId}",
 		audit.Wrap(audit.DestinationDelete, s.handler.DeleteDestination))
 

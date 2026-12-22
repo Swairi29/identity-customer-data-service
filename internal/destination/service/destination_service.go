@@ -41,6 +41,8 @@ type DestinationServiceInterface interface {
 	GetDestination(ctx context.Context, org orgModel.Ref, destinationID string) (*model.DestinationDetails, error)
 	GetAllDestinations(ctx context.Context, org orgModel.Ref) ([]model.Destination, error)
 	DeleteDestination(ctx context.Context, org orgModel.Ref, destinationID string) error
+	PatchDestination(ctx context.Context, org orgModel.Ref, destinationID string,
+		patch model.DestinationPatch) (*model.DestinationUpdated, error)
 }
 
 // DestinationService is the default implementation.
@@ -68,14 +70,8 @@ func (s *DestinationService) AddDestination(ctx context.Context, org orgModel.Re
 	if err != nil {
 		return nil, err
 	}
-	// Permissions on POST come with the permission rules. Until then, only an empty list is taken, so a list is
-	// never dropped without a word.
 	if len(req.Permissions.Value) > 0 {
-		return nil, errors2.NewClientError(errors2.ErrorMessage{
-			Code:        errors2.InvalidDestinationPermission.Code,
-			Message:     errors2.InvalidDestinationPermission.Message,
-			Description: "Permissions cannot be set when a destination is added yet.",
-		}, http.StatusBadRequest)
+		return nil, permissionsNotYet("added")
 	}
 
 	if secret != "" {
@@ -140,6 +136,103 @@ func (s *DestinationService) DeleteDestination(ctx context.Context, org orgModel
 		return err
 	}
 	return store.DeleteDestination(ctx, destinationID, org.ID, now())
+}
+
+// PatchDestination changes the fields of a destination that the patch sends, in one transaction, and returns the
+// whole destination. A child organization cannot change one. The top-level fields are checked before the
+// destination is looked up; the endpoint is merged with the stored one and checked inside the lock, as its rules
+// depend on the stored type, deployment and auth. A new secret is sealed before it is stored; a PATCH that keeps the
+// stored secret needs no encryption key. permissions [] removes every permission. updated_at is set on every
+// successful patch; destination_id, type and created_at never change.
+func (s *DestinationService) PatchDestination(ctx context.Context, org orgModel.Ref, destinationID string,
+	patch model.DestinationPatch) (*model.DestinationUpdated, error) {
+	if err := suborg.RejectWrite(ctx, org.ID); err != nil {
+		return nil, err
+	}
+	changes, err := validatePatch(patch)
+	if err != nil {
+		return nil, err
+	}
+	if len(patch.Permissions.Value) > 0 {
+		return nil, permissionsNotYet("updated")
+	}
+
+	updatedAt := now()
+	destination, err := store.UpdateDestination(ctx, destinationID, org.ID, patch.Permissions.Set,
+		func(d *model.DestinationRecord) error {
+			if changes.Name != nil {
+				d.Name = *changes.Name
+			}
+			if changes.Description != nil {
+				d.Description = *changes.Description
+			}
+			if changes.IconURL != nil {
+				d.IconURL = *changes.IconURL
+			}
+			if changes.Enabled != nil {
+				d.Enabled = *changes.Enabled
+			}
+			if changes.Endpoint != nil {
+				if err := applyEndpoint(d, *changes.Endpoint); err != nil {
+					return err
+				}
+			}
+			d.UpdatedAt = updatedAt
+			return nil
+		})
+	if err != nil {
+		// Only a new name can clash: a destination that keeps its name writes back a name no other one has.
+		if errors.Is(err, store.ErrNameTaken) {
+			return nil, nameTaken(*changes.Name)
+		}
+		return nil, err
+	}
+	if destination == nil {
+		return nil, destinationNotFound(org, destinationID)
+	}
+
+	permissions, err := store.GetDestinationPermissions(ctx, destinationID, org.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &model.DestinationUpdated{
+		DestinationID:      destination.DestinationID,
+		DestinationDetails: detailsOf(*destination, permissions),
+	}, nil
+}
+
+// applyEndpoint merges the endpoint of a PATCH into the stored destination d, and keeps, seals or clears its
+// secret as mergeEndpoint says.
+func applyEndpoint(d *model.DestinationRecord, patch model.EndpointRequest) error {
+	endpoint, action, err := mergeEndpoint(*d, patch)
+	if err != nil {
+		return err
+	}
+	d.Endpoint, d.AuthType, d.AuthConfig = endpoint.stored, endpoint.authType, endpoint.authConfig
+	switch action {
+	case secretReplace:
+		if d.AuthSecret, d.AuthSecretKeyID, err = sealSecret(endpoint.secret); err != nil {
+			return errors2.NewServerError(errors2.ErrorMessage{
+				Code:        errors2.UpdateDestination.Code,
+				Message:     errors2.UpdateDestination.Message,
+				Description: "Failed to seal the secret of the destination.",
+			}, err)
+		}
+	case secretClear:
+		d.AuthSecret, d.AuthSecretKeyID = "", ""
+	case secretKeep:
+	}
+	return nil
+}
+
+// permissionsNotYet is the 400 of a permissions list on POST or PATCH, until the permission rules are built. Only
+// an empty list is taken until then, so a list is never dropped without a word. done is "added" or "updated".
+func permissionsNotYet(done string) error {
+	return errors2.NewClientError(errors2.ErrorMessage{
+		Code:        errors2.InvalidDestinationPermission.Code,
+		Message:     errors2.InvalidDestinationPermission.Message,
+		Description: "Permissions cannot be set when a destination is " + done + " yet.",
+	}, http.StatusBadRequest)
 }
 
 // destinationNotFound is the 404 of a destination the organization does not have, or a deleted one. It names the

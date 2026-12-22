@@ -257,3 +257,113 @@ func TestValidateHeaders(t *testing.T) {
 	_, _, err := validateDestinationRequest(decodeRequest(t, body))
 	assert.Equal(t, fieldRule, codeOf(t, err), "21 headers")
 }
+
+// TestValidatePatch has one row per top-level rule of a PATCH: each gives 400 CDS-18101.
+func TestValidatePatch(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty body":       `{}`,
+		"null name":        `{"name":null}`,
+		"blank name":       `{"name":"  "}`,
+		"null description": `{"description":null}`,
+		"http icon":        `{"icon_url":"http://a.example/i.png"}`,
+		"null enabled":     `{"enabled":null}`,
+		"null endpoint":    `{"endpoint":null}`,
+		"empty endpoint":   `{"endpoint":{}}`,
+		"null permissions": `{"permissions":null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := validatePatch(decodePatch(t, body))
+			assert.Equal(t, fieldRule, codeOf(t, err), "%v", err)
+		})
+	}
+
+	changes, err := validatePatch(decodePatch(t, `{"name":" New name ","icon_url":null}`))
+	require.NoError(t, err)
+	assert.Equal(t, "New name", *changes.Name, "the name is trimmed")
+	assert.Empty(t, *changes.IconURL, "null removes the icon")
+	assert.Nil(t, changes.Description, "a field left out is not changed")
+}
+
+func decodePatch(t *testing.T, body string) model.DestinationPatch {
+	t.Helper()
+	var patch model.DestinationPatch
+	require.NoError(t, json.Unmarshal([]byte(body), &patch), body)
+	return patch
+}
+
+// storedWebhook is a stored WEBHOOK with a header, a timeout and an API key in a named header.
+func storedWebhook() model.DestinationRecord {
+	return model.DestinationRecord{
+		Type: model.TypeWebhook,
+		Endpoint: model.StoredEndpoint{URL: "https://hooks.example.com/cds",
+			Headers: map[string]string{"X-Tenant": "acme"}, TimeoutMS: 5000},
+		AuthType:   model.AuthAPIKey,
+		AuthConfig: model.StoredAuthConfig{Header: "X-Key"},
+		AuthSecret: "sealed",
+	}
+}
+
+// storedOnPremMI is a stored MI_INTEGRATOR on premises, with no auth.
+func storedOnPremMI() model.DestinationRecord {
+	return model.DestinationRecord{
+		Type:     model.TypeMIIntegrator,
+		Endpoint: model.StoredEndpoint{URL: "https://mi.example.com/cds", Deployment: model.DeploymentOnPrem},
+		AuthType: model.AuthNone,
+	}
+}
+
+// TestMergeEndpoint has one row per rule of the merge: what is kept, what is replaced, and what is refused.
+func TestMergeEndpoint(t *testing.T) {
+	cases := map[string]struct {
+		stored model.DestinationRecord
+		patch  string
+		code   string
+		action secretAction
+		check  func(t *testing.T, e checkedEndpoint)
+	}{
+		"url only keeps the rest": {stored: storedWebhook(), patch: `{"url":"https://new.example"}`,
+			check: func(t *testing.T, e checkedEndpoint) {
+				assert.Equal(t, model.StoredEndpoint{URL: "https://new.example",
+					Headers: map[string]string{"X-Tenant": "acme"}, TimeoutMS: 5000}, e.stored)
+				assert.Equal(t, model.AuthAPIKey, e.authType)
+				assert.Equal(t, "X-Key", e.authConfig.Header)
+			}},
+		"{} removes every header": {stored: storedWebhook(), patch: `{"headers":{}}`,
+			check: func(t *testing.T, e checkedEndpoint) { assert.Nil(t, e.stored.Headers) }},
+		"null url":                {stored: storedWebhook(), patch: `{"url":null}`, code: fieldRule},
+		"deployment on a webhook": {stored: storedWebhook(), patch: `{"deployment":"ON_PREM"}`, code: shapeRule},
+		"NONE off premises":       {stored: storedOnPremMI(), patch: `{"deployment":"DEVANT"}`, code: shapeRule},
+		"a header the key now has": {stored: storedWebhook(),
+			patch: `{"auth":{"type":"API_KEY","header":"X-Tenant"}}`, code: fieldRule},
+		"rotate the key": {stored: storedWebhook(),
+			patch:  `{"auth":{"type":"API_KEY","header":"X-API-Key","value":"example-api-key-2"}}`,
+			action: secretReplace, check: func(t *testing.T, e checkedEndpoint) {
+				assert.Equal(t, "example-api-key-2", e.secret)
+				assert.Equal(t, "X-API-Key", e.authConfig.Header)
+			}},
+		"same type without its secret": {stored: storedWebhook(), patch: `{"auth":{"type":"API_KEY"}}`,
+			check: func(t *testing.T, e checkedEndpoint) {
+				assert.Equal(t, model.DefaultAPIKeyHeaderWebhook, e.authConfig.Header,
+					"auth is replaced as sent: a header left out is the default, not the stored one")
+			}},
+		"another type without its secret": {stored: storedWebhook(), patch: `{"auth":{"type":"BEARER"}}`,
+			code: shapeRule},
+		"to NONE clears the secret": {stored: storedWebhook(), patch: `{"auth":{"type":"NONE"}}`,
+			action: secretClear},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var patch model.EndpointRequest
+			require.NoError(t, json.Unmarshal([]byte(tc.patch), &patch))
+			e, action, err := mergeEndpoint(tc.stored, patch)
+			require.Equal(t, tc.code, codeOf(t, err), "%v", err)
+			if tc.code != "" {
+				return
+			}
+			assert.Equal(t, tc.action, action)
+			if tc.check != nil {
+				tc.check(t, e)
+			}
+		})
+	}
+}

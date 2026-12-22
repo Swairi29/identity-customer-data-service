@@ -51,16 +51,24 @@ var GetAllDestinations = newQuery("CDS-DST-04",
 
 // LockDestination reads a destination of an organization that is not deleted and locks its row until the
 // transaction ends, so two changes of the same destination wait for each other. Every write to a destination or its
-// permissions takes this lock first, so they never deadlock. The inbuilt database takes its write lock when the
-// transaction begins, so it needs no row lock. SQL Server takes the lock with a table hint, in queries_mssql.go.
+// permissions takes this lock first, so they never deadlock. It also reads the sealed secret, so an update that
+// keeps the secret writes it back as it is. The inbuilt database takes its write lock when the transaction begins,
+// so it needs no row lock. SQL Server takes the lock with a table hint, in queries_mssql.go.
 var LockDestination = newQuery("CDS-DST-05",
 	`SELECT destination_id, org_id, name, type, description, icon_url, enabled, endpoint, auth_type, auth_config,
-	created_at, updated_at
+	auth_secret, auth_secret_key_id, created_at, updated_at
 	FROM destinations WHERE destination_id = $1 AND org_id = $2 AND deleted_at IS NULL
 	FOR UPDATE`,
 	`SELECT destination_id, org_id, name, type, description, icon_url, enabled, endpoint, auth_type, auth_config,
-	created_at, updated_at
+	auth_secret, auth_secret_key_id, created_at, updated_at
 	FROM destinations WHERE destination_id = $1 AND org_id = $2 AND deleted_at IS NULL`)
+
+// UpdateDestination writes the fields of a destination that a PATCH can change, the sealed secret included.
+// destination_id, org_id, type and created_at never change.
+var UpdateDestination = newQuery("CDS-DST-08",
+	`UPDATE destinations SET name = $1, description = $2, icon_url = $3, enabled = $4, endpoint = $5,
+	auth_type = $6, auth_config = $7, auth_secret = $8, auth_secret_key_id = $9, updated_at = $10
+	WHERE destination_id = $11 AND org_id = $12`)
 
 // The permission statements take no org_id: they run only in a transaction that has found and locked the
 // destination in its organization with LockDestination.

@@ -128,6 +128,35 @@ func (h *DestinationHandler) DeleteDestination(w http.ResponseWriter, r *http.Re
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// PatchDestination handles PATCH /destinations/{destinationId}. It answers 200 with the whole destination after
+// the change, without its secret.
+func (h *DestinationHandler) PatchDestination(w http.ResponseWriter, r *http.Request) {
+	org, ok := organizationOf(w, r, "destination:update")
+	if !ok {
+		return
+	}
+
+	destinationID, ok := destinationIDOf(w, r)
+	if !ok {
+		return
+	}
+
+	// destination_id, type, created_at and updated_at are not fields of DestinationPatch, so sending one is refused
+	// here as an unknown field.
+	var patch model.DestinationPatch
+	if !decodeBody(w, r, &patch) {
+		return
+	}
+
+	updated, err := provider.NewDestinationProvider().GetDestinationService().PatchDestination(r.Context(), org,
+		destinationID, patch)
+	if err != nil {
+		utils.HandleError(w, err)
+		return
+	}
+	utils.RespondJSON(w, http.StatusOK, updated, "destination")
+}
+
 // maxBodyBytes is the largest request body a destination endpoint reads, far above any real request.
 const maxBodyBytes = 1 << 20
 

@@ -185,6 +185,29 @@ func TestDeleteDestination(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, again.Code, "deleting again is not an error")
 }
 
+// TestPatchDestination checks the 200 and its shape, that the new secret is not in it, and that a field PATCH does
+// not have is refused as unknown.
+func TestPatchDestination(t *testing.T) {
+	env := newDestinationHandlerEnv(t)
+	_, created := env.add(t)
+
+	recorder := env.call(t, env.h.PatchDestination, http.MethodPatch, env.auth.ValidToken,
+		`{"name":"Renamed","endpoint":{"auth":{"type":"API_KEY","value":"example-api-key-2"}}}`,
+		created.DestinationID)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.NotContains(t, recorder.Body.String(), "example-api-key-2")
+	var updated model.DestinationUpdated
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &updated))
+	assert.Equal(t, created.DestinationID, updated.DestinationID)
+	assert.Equal(t, "Renamed", updated.Name)
+	assert.Equal(t, created.Endpoint.Headers, updated.Endpoint.Headers, "the fields left out are kept")
+
+	refused := env.call(t, env.h.PatchDestination, http.MethodPatch, env.auth.ValidToken, `{"type":"MI_INTEGRATOR"}`,
+		created.DestinationID)
+	assert.Equal(t, http.StatusBadRequest, refused.Code)
+	assert.Equal(t, "CDS-18101", errorCode(t, refused), "type cannot be changed: it is not a field of a PATCH")
+}
+
 func TestAddDestinationRefusesABadBody(t *testing.T) {
 	env := newDestinationHandlerEnv(t)
 	tests := map[string]struct{ body, code string }{
@@ -233,6 +256,7 @@ func TestDestinationHandlersRefuseAnIDThatIsNotAUUID(t *testing.T) {
 		method  string
 	}{
 		"get":    {env.h.GetDestination, http.MethodGet},
+		"patch":  {env.h.PatchDestination, http.MethodPatch},
 		"delete": {env.h.DeleteDestination, http.MethodDelete},
 	} {
 		recorder := env.call(t, call.handler, call.method, env.auth.ValidToken, "", "abc")
@@ -248,9 +272,11 @@ func TestDestinationHandlersRefuseWhenCDSIsDisabled(t *testing.T) {
 	require.NoError(t, err)
 
 	for name, recorder := range map[string]*httptest.ResponseRecorder{
-		"add":    env.call(t, env.h.AddDestination, http.MethodPost, env.auth.ValidToken, validBody, ""),
-		"get":    env.call(t, env.h.GetDestination, http.MethodGet, env.auth.ValidToken, "", unknownID),
-		"list":   env.call(t, env.h.GetAllDestinations, http.MethodGet, env.auth.ValidToken, "", ""),
+		"add":  env.call(t, env.h.AddDestination, http.MethodPost, env.auth.ValidToken, validBody, ""),
+		"get":  env.call(t, env.h.GetDestination, http.MethodGet, env.auth.ValidToken, "", unknownID),
+		"list": env.call(t, env.h.GetAllDestinations, http.MethodGet, env.auth.ValidToken, "", ""),
+		"patch": env.call(t, env.h.PatchDestination, http.MethodPatch, env.auth.ValidToken, `{"name":"n"}`,
+			unknownID),
 		"delete": env.call(t, env.h.DeleteDestination, http.MethodDelete, env.auth.ValidToken, "", unknownID),
 	} {
 		assert.Equal(t, http.StatusBadRequest, recorder.Code, name)
@@ -269,6 +295,7 @@ func TestDestinationHandlersRequireAuthentication(t *testing.T) {
 		{"add", env.h.AddDestination, http.MethodPost, validBody},
 		{"get", env.h.GetDestination, http.MethodGet, ""},
 		{"list", env.h.GetAllDestinations, http.MethodGet, ""},
+		{"patch", env.h.PatchDestination, http.MethodPatch, `{"name":"n"}`},
 		{"delete", env.h.DeleteDestination, http.MethodDelete, ""},
 	}
 	for _, tc := range calls {

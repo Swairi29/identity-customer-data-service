@@ -212,6 +212,64 @@ func pathOf(scope, name, app string) string {
 	return name
 }
 
+// UpdateDestination changes a destination of the organization in one transaction and returns it as stored after
+// the change, or nil when the organization has no destination with this ID or it is deleted. It locks the
+// destination, so two updates of it wait for each other and neither loses a change, then calls change on the
+// stored destination, sealed secret included. change sets the new values; an error from it rolls everything back
+// and is returned as it is. clearPermissions deletes every permission of the destination in the same transaction.
+// When the new name is the name of another destination of the organization, ErrNameTaken is returned, also when
+// two requests race for it: the unique index decides.
+func UpdateDestination(ctx context.Context, destinationID, orgID string, clearPermissions bool,
+	change func(destination *model.DestinationRecord) error) (*model.DestinationRecord, error) {
+	var updated *model.DestinationRecord
+	err := inTx(ctx, errors2.UpdateDestination, "update a destination", func(tx *dbmodel.Tx) error {
+		// The lock is read through query, with the transaction in the context, so its row comes back in the same
+		// form as every other read of this store.
+		results, err := query(dbmodel.ContextWithTx(ctx, tx), errors2.UpdateDestination,
+			"Failed to lock the destination.", scripts.LockDestination, destinationID, orgID)
+		if err != nil || len(results) == 0 {
+			return err
+		}
+		destination, err := recordOf(results[0])
+		if err != nil {
+			return err
+		}
+		destination.AuthSecret = rows.String(results[0], "auth_secret")
+		destination.AuthSecretKeyID = rows.String(results[0], "auth_secret_key_id")
+		if err := change(destination); err != nil {
+			return err
+		}
+
+		endpoint, authConfig, err := encodeSettings(*destination)
+		if err != nil {
+			return serverError(errors2.UpdateDestination, "Failed to encode the destination's settings.", err)
+		}
+		if _, err := tx.ExecContext(ctx, scripts.UpdateDestination, destination.Name, destination.Description,
+			database.NullIfEmpty(destination.IconURL), destination.Enabled, endpoint, string(destination.AuthType),
+			database.NullIfEmpty(authConfig), database.NullIfEmpty(destination.AuthSecret),
+			database.NullIfEmpty(destination.AuthSecretKeyID), destination.UpdatedAt, destinationID,
+			orgID); err != nil {
+			// destination_id is not changed, so the only unique value the update can repeat is the name.
+			if database.IsUniqueViolation(err) {
+				return ErrNameTaken
+			}
+			return serverError(errors2.UpdateDestination, "Failed to update the destination.", err)
+		}
+		if clearPermissions {
+			if _, err := tx.ExecContext(ctx, scripts.DeleteDestinationPermissions, destinationID); err != nil {
+				return serverError(errors2.DestinationPermissions,
+					"Failed to delete the permissions of the destination.", err)
+			}
+		}
+		updated = destination
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
 // GetAllDestinations returns the destinations of the organization, newest first, as the short summaries the list
 // shows. It returns an empty list, never nil, so the response is [] when there are none.
 func GetAllDestinations(ctx context.Context, orgID string) ([]model.Destination, error) {

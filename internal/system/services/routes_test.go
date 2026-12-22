@@ -182,6 +182,7 @@ func TestDestinationRoutes(t *testing.T) {
 		{http.MethodPost, "/destinations"},
 		{http.MethodGet, "/destinations"},
 		{http.MethodGet, "/destinations/d-1"},
+		{http.MethodPatch, "/destinations/d-1"},
 		{http.MethodDelete, "/destinations/d-1"},
 	})
 }

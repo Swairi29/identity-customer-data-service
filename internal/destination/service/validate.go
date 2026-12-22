@@ -125,7 +125,7 @@ func validateDestinationRequest(req model.DestinationRequest) (model.Destination
 	if !req.Endpoint.Set || req.Endpoint.Null {
 		return model.DestinationRecord{}, "", invalidRequest("The endpoint is required.")
 	}
-	endpoint, err := validateEndpoint(req.Type, req.Endpoint.Value)
+	endpoint, err := validateEndpoint(req.Type, req.Endpoint.Value, false)
 	if err != nil {
 		return model.DestinationRecord{}, "", err
 	}
@@ -146,6 +146,159 @@ func validateDestinationRequest(req model.DestinationRequest) (model.Destination
 	}, endpoint.secret, nil
 }
 
+// destinationChanges holds the top-level fields of a PATCH that passed validatePatch. A nil field is not changed.
+type destinationChanges struct {
+	Name        *string
+	Description *string
+	// IconURL is "" when the patch removes the icon.
+	IconURL  *string
+	Enabled  *bool
+	Endpoint *model.EndpointRequest
+}
+
+// validatePatch checks the top-level fields of the body of PATCH /destinations/{destinationId}, with the name and
+// the description trimmed. It runs before the destination is looked up. The endpoint is checked only for null and
+// {} here: its other rules need the stored destination, so mergeEndpoint checks them after the lock.
+func validatePatch(patch model.DestinationPatch) (destinationChanges, error) {
+	var changes destinationChanges
+	// "{}" decodes without an error, so the contract's minProperties: 1 is checked here.
+	if patch.IsEmpty() {
+		return changes, invalidRequest("The body must change at least one field.")
+	}
+
+	if patch.Name.Set {
+		if patch.Name.Null {
+			return changes, invalidRequest("The name cannot be null.")
+		}
+		name, ok := trimLength(patch.Name.Value, model.NameMaxLength)
+		if !ok {
+			return changes, invalidRequest(nameRule)
+		}
+		changes.Name = &name
+	}
+
+	if patch.Description.Set {
+		if patch.Description.Null {
+			return changes, invalidRequest("The description cannot be null.")
+		}
+		description, ok := trimLength(patch.Description.Value, model.DescriptionMaxLength)
+		if !ok {
+			return changes, invalidRequest(descriptionRule)
+		}
+		changes.Description = &description
+	}
+
+	if patch.IconURL.Set {
+		iconURL := "" // null removes the icon
+		if !patch.IconURL.Null {
+			if !validHTTPSURL(patch.IconURL.Value) {
+				return changes, invalidRequest(iconURLRule)
+			}
+			iconURL = patch.IconURL.Value
+		}
+		changes.IconURL = &iconURL
+	}
+
+	if patch.Enabled.Set {
+		if patch.Enabled.Null {
+			return changes, invalidRequest("The enabled field must be true or false, not null.")
+		}
+		changes.Enabled = &patch.Enabled.Value
+	}
+
+	if patch.Endpoint.Set {
+		if patch.Endpoint.Null {
+			return changes, invalidRequest("The endpoint must be an object, not null.")
+		}
+		if patch.Endpoint.Value.IsEmpty() {
+			return changes, invalidRequest("The endpoint must change at least one field.")
+		}
+		changes.Endpoint = &patch.Endpoint.Value
+	}
+
+	if patch.Permissions.Set && patch.Permissions.Null {
+		return changes, invalidRequest(permissionsNull)
+	}
+	return changes, nil
+}
+
+// secretAction says what a PATCH of the endpoint does to the stored sealed secret.
+type secretAction int
+
+const (
+	// secretKeep leaves the stored secret as it is.
+	secretKeep secretAction = iota
+	// secretReplace stores the secret of the patch, sealed.
+	secretReplace
+	// secretClear removes the stored secret: the new auth type has none.
+	secretClear
+)
+
+// mergeEndpoint lays the endpoint fields of a PATCH over the stored endpoint of d, checks the result as POST
+// checks an endpoint, and says what happens to the stored secret. Each field sent replaces the stored one; headers
+// replaces the whole map. auth left out keeps the stored auth and its secret. auth sent replaces the stored auth as
+// it is sent; with the stored auth type it may leave out the secret, which is then kept; with another auth type it
+// must carry its secret, as on POST.
+func mergeEndpoint(d model.DestinationRecord, patch model.EndpointRequest) (checkedEndpoint, secretAction, error) {
+	merged := storedEndpointRequest(d)
+	if patch.URL.Set {
+		merged.URL = patch.URL
+	}
+	if patch.Headers.Set {
+		merged.Headers = patch.Headers
+	}
+	if patch.TimeoutMS.Set {
+		merged.TimeoutMS = patch.TimeoutMS
+	}
+	if patch.Deployment.Set {
+		merged.Deployment = patch.Deployment
+	}
+	keepSecret := true
+	if patch.Auth.Set {
+		merged.Auth = patch.Auth
+		keepSecret = !patch.Auth.Null && patch.Auth.Value.Type == d.AuthType
+	}
+
+	checked, err := validateEndpoint(d.Type, merged, keepSecret)
+	if err != nil {
+		return checked, secretKeep, err
+	}
+	switch {
+	case checked.secret != "":
+		return checked, secretReplace, nil
+	case keepSecret:
+		return checked, secretKeep, nil
+	default:
+		return checked, secretClear, nil
+	}
+}
+
+// storedEndpointRequest is the stored endpoint of d as a request: every stored field set, with the auth's settings
+// that are not secret. The secret itself is not in it; mergeEndpoint keeps it apart.
+func storedEndpointRequest(d model.DestinationRecord) model.EndpointRequest {
+	set := func(v string) model.Optional[string] { return model.Optional[string]{Set: v != "", Value: v} }
+	e := model.EndpointRequest{
+		URL: model.Optional[string]{Set: true, Value: d.Endpoint.URL},
+		Auth: model.Optional[model.AuthRequest]{Set: true, Value: model.AuthRequest{
+			Type:     d.AuthType,
+			Header:   set(d.AuthConfig.Header),
+			Username: set(d.AuthConfig.Username),
+			TokenURL: set(d.AuthConfig.TokenURL),
+			ClientID: set(d.AuthConfig.ClientID),
+			Scope:    set(d.AuthConfig.Scope),
+		}},
+	}
+	if len(d.Endpoint.Headers) > 0 {
+		e.Headers = model.Optional[map[string]string]{Set: true, Value: d.Endpoint.Headers}
+	}
+	if d.Type == model.TypeWebhook {
+		e.TimeoutMS = model.Optional[int]{Set: true, Value: d.Endpoint.TimeoutMS}
+	} else {
+		e.Deployment = model.Optional[model.Deployment]{Set: true, Value: d.Endpoint.Deployment}
+	}
+	return e
+}
+
 // checkedEndpoint is an endpoint that passed validateEndpoint: what is stored, and the plaintext secret.
 type checkedEndpoint struct {
 	stored     model.StoredEndpoint
@@ -155,8 +308,9 @@ type checkedEndpoint struct {
 }
 
 // validateEndpoint checks the endpoint of a destination of type t and fills in its defaults: timeout_ms 10000 for a
-// WEBHOOK, auth NONE when it is left out, and the API key header of the type.
-func validateEndpoint(t model.DestinationType, e model.EndpointRequest) (checkedEndpoint, error) {
+// WEBHOOK, auth NONE when it is left out, and the API key header of the type. keepSecret lets the secret of the
+// auth be left out, for a PATCH that keeps the stored one; the secret returned is then "".
+func validateEndpoint(t model.DestinationType, e model.EndpointRequest, keepSecret bool) (checkedEndpoint, error) {
 	var checked checkedEndpoint
 	// The fields of the other type first: they say the client sent the wrong shape, whatever their values.
 	if t == model.TypeWebhook && e.Deployment.Set {
@@ -203,7 +357,8 @@ func validateEndpoint(t model.DestinationType, e model.EndpointRequest) (checked
 		auth = e.Auth.Value
 	}
 	var err error
-	if checked.authConfig, checked.secret, err = validateAuth(t, checked.stored.Deployment, auth); err != nil {
+	if checked.authConfig, checked.secret, err = validateAuth(t, checked.stored.Deployment, auth,
+		keepSecret); err != nil {
 		return checked, err
 	}
 	checked.authType = auth.Type
@@ -285,8 +440,9 @@ var authFields = []authField{
 
 // validateAuth checks the auth of an endpoint of a destination of type t, deployed at d, and returns the settings
 // to store and the plaintext secret. An API key left without a header gets the default header of the type.
-func validateAuth(t model.DestinationType, d model.Deployment, a model.AuthRequest) (model.StoredAuthConfig,
-	string, error) {
+// keepSecret lets the secret be left out, as validateEndpoint says.
+func validateAuth(t model.DestinationType, d model.Deployment, a model.AuthRequest, keepSecret bool) (
+	model.StoredAuthConfig, string, error) {
 	var config model.StoredAuthConfig
 	if a.Type == "" {
 		return config, "", invalidEndpoint("The endpoint.auth must have a type.")
@@ -314,7 +470,8 @@ func validateAuth(t model.DestinationType, d model.Deployment, a model.AuthReque
 			continue
 		}
 		if !value.Set {
-			if field.required {
+			// The secret is the field with no set function.
+			if field.required && (field.set != nil || !keepSecret) {
 				return config, "", invalidEndpoint(fmt.Sprintf("The endpoint.auth.%s is required for auth type %s.",
 					field.name, a.Type))
 			}

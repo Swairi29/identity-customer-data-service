@@ -145,6 +145,7 @@ func AllQueries() map[string]model.DBQuery {
 		"LockDestination":              LockDestination,
 		"DeleteDestinationPermissions": DeleteDestinationPermissions,
 		"SoftDeleteDestination":        SoftDeleteDestination,
+		"UpdateDestination":            UpdateDestination,
 
 		// Templates the stores complete at runtime.
 		"InsertSourcePermissions":                   InsertSourcePermissions,

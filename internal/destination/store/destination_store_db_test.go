@@ -22,6 +22,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -248,6 +249,117 @@ func TestDeleteDestinationIsIdempotentAndScoped(t *testing.T) {
 	require.NoError(t, DeleteDestination(ctx, uuid.New().String(), testOrgID, time.Now()), "unknown is fine")
 }
 
+// TestUpdateDestination checks that an update writes every field it can change, keeps the type, the creation time
+// and a secret the change leaves alone, and clears the permissions when asked.
+func TestUpdateDestination(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	destination := newDestination(testOrgID, "Loyalty webhook")
+	destination.IconURL = "https://cdn.example.com/icon.png"
+	require.NoError(t, AddDestination(ctx, destination))
+	addPermission(t, db, destination.DestinationID, "attr-1", "traits.loyalty_tier")
+	updatedAt := destination.UpdatedAt.Add(time.Second)
+
+	updated, err := UpdateDestination(ctx, destination.DestinationID, testOrgID, true,
+		func(d *model.DestinationRecord) error {
+			assert.Equal(t, "sealed-value", d.AuthSecret, "the change sees the stored secret")
+			d.Name, d.Description, d.IconURL, d.Enabled = "Renamed", "New description", "", false
+			d.Endpoint = model.StoredEndpoint{URL: "https://new.example", TimeoutMS: 2000}
+			d.AuthConfig = model.StoredAuthConfig{Header: "X-Key"}
+			d.UpdatedAt = updatedAt
+			return nil
+		})
+	require.NoError(t, err)
+	want := destination
+	want.Name, want.Description, want.IconURL, want.Enabled = "Renamed", "New description", "", false
+	want.Endpoint = model.StoredEndpoint{URL: "https://new.example", TimeoutMS: 2000}
+	want.AuthConfig = model.StoredAuthConfig{Header: "X-Key"}
+	want.UpdatedAt = updatedAt
+	assert.Equal(t, want, *updated)
+
+	got, err := GetDestination(ctx, destination.DestinationID, testOrgID)
+	require.NoError(t, err)
+	want.AuthSecret, want.AuthSecretKeyID = "", ""
+	assert.Equal(t, want, *got, "stored as returned; type and created_at unchanged")
+	var secret string
+	require.NoError(t, db.QueryRow(`SELECT auth_secret FROM destinations WHERE destination_id = ?`,
+		destination.DestinationID).Scan(&secret))
+	assert.Equal(t, "sealed-value", secret, "a secret the change leaves alone is written back")
+	permissions, err := GetDestinationPermissions(ctx, destination.DestinationID, testOrgID)
+	require.NoError(t, err)
+	assert.Empty(t, permissions)
+}
+
+// TestUpdateDestinationRollsBack checks that a taken name, or an error of the change, keeps nothing, and that an
+// unknown destination or one of another organization is nil without calling the change.
+func TestUpdateDestinationRollsBack(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	destination := newDestination(testOrgID, "Loyalty webhook")
+	require.NoError(t, AddDestination(ctx, destination))
+	require.NoError(t, AddDestination(ctx, newDestination(testOrgID, "Taken")))
+	addPermission(t, db, destination.DestinationID, "attr-1", "traits.loyalty_tier")
+
+	_, err := UpdateDestination(ctx, destination.DestinationID, testOrgID, true,
+		func(d *model.DestinationRecord) error { d.Name = "Taken"; return nil })
+	assert.ErrorIs(t, err, ErrNameTaken)
+	refused := errors.New("refused")
+	_, err = UpdateDestination(ctx, destination.DestinationID, testOrgID, true,
+		func(d *model.DestinationRecord) error { d.Name = "Other"; return refused })
+	assert.ErrorIs(t, err, refused)
+
+	got, err := GetDestination(ctx, destination.DestinationID, testOrgID)
+	require.NoError(t, err)
+	assert.Equal(t, "Loyalty webhook", got.Name)
+	permissions, err := GetDestinationPermissions(ctx, destination.DestinationID, testOrgID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"traits.loyalty_tier"}, permissions, "the permissions are kept")
+
+	for _, id := range []struct{ destination, org string }{
+		{uuid.New().String(), testOrgID}, {destination.DestinationID, "org-2"},
+	} {
+		updated, err := UpdateDestination(ctx, id.destination, id.org, true, func(*model.DestinationRecord) error {
+			t.Error("the change is not called")
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Nil(t, updated)
+	}
+}
+
+// TestUpdateDestinationLosesNoChange runs many updates of the same destination at once. Each one adds a character
+// to the description it read. Without the lock, two updates could read the same description and one addition would
+// be lost; with it, every addition is kept.
+func TestUpdateDestinationLosesNoChange(t *testing.T) {
+	newTestDB(t)
+	ctx := context.Background()
+	destination := newDestination(testOrgID, "Loyalty webhook")
+	destination.Description = "x"
+	require.NoError(t, AddDestination(ctx, destination))
+
+	const updates = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, updates)
+	for range updates {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := UpdateDestination(ctx, destination.DestinationID, testOrgID, false,
+				func(d *model.DestinationRecord) error { d.Description += "x"; return nil })
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	got, err := GetDestination(ctx, destination.DestinationID, testOrgID)
+	require.NoError(t, err)
+	assert.Len(t, got.Description, 1+updates, "every update is kept")
+}
+
 // TestDestinationStoreServerErrors runs every store call on a database that is closed, and checks each returns a
 // server error with the code of its operation.
 func TestDestinationStoreServerErrors(t *testing.T) {
@@ -271,6 +383,11 @@ func TestDestinationStoreServerErrors(t *testing.T) {
 		}, errors2.GetDestination.Code},
 		"GetAllDestinations": {func() error { _, err := GetAllDestinations(ctx, testOrgID); return err },
 			errors2.ListDestinations.Code},
+		"UpdateDestination": {func() error {
+			_, err := UpdateDestination(ctx, destination.DestinationID, testOrgID, false,
+				func(*model.DestinationRecord) error { return nil })
+			return err
+		}, errors2.UpdateDestination.Code},
 		"DeleteDestination": {func() error {
 			return DeleteDestination(ctx, destination.DestinationID, testOrgID, time.Now())
 		}, errors2.DeleteDestination.Code},
