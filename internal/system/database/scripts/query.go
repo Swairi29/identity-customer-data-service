@@ -40,6 +40,7 @@ import (
 //	CDS-SVC  org_service_credentials
 //	CDS-IDR  blocking_keys, review_tasks, rejection_pairs
 //	CDS-SRC  sources, source_api_keys, source_attribute_permissions
+//	CDS-DST  destinations, destination_attribute_permissions
 //	CDS-SYS  statements bound to no table
 //
 // An id is permanent: give a new statement the next unused number in its

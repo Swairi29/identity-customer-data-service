@@ -19,6 +19,8 @@
 package model
 
 import (
+	"bytes"
+	"encoding/json"
 	"slices"
 	"time"
 )
@@ -73,6 +75,19 @@ type EndpointRequest struct {
 	Auth       Optional[AuthRequest] `json:"auth"`
 }
 
+// UnmarshalJSON decodes an endpoint and refuses a field it does not have. The handler's decoder refuses unknown
+// fields only in the objects it decodes itself; an object inside an Optional is decoded by Optional with
+// json.Unmarshal, which would accept them, so the nested types refuse them here.
+func (e *EndpointRequest) UnmarshalJSON(data []byte) error {
+	type plain EndpointRequest // the same fields, without this method, so decoding it does not recurse
+	var p plain
+	if err := decodeStrict(data, &p); err != nil {
+		return err
+	}
+	*e = EndpointRequest(p)
+	return nil
+}
+
 // IsEmpty reports whether the endpoint sent no field, which the contract refuses on PATCH (minProperties: 1).
 func (e EndpointRequest) IsEmpty() bool {
 	return !e.URL.Set && !e.Headers.Set && !e.TimeoutMS.Set && !e.Deployment.Set && !e.Auth.Set
@@ -92,6 +107,24 @@ type AuthRequest struct {
 	ClientID     Optional[string] `json:"client_id"`
 	ClientSecret Optional[string] `json:"client_secret"`
 	Scope        Optional[string] `json:"scope"`
+}
+
+// UnmarshalJSON decodes an auth and refuses a field it does not have, as EndpointRequest does.
+func (a *AuthRequest) UnmarshalJSON(data []byte) error {
+	type plain AuthRequest
+	var p plain
+	if err := decodeStrict(data, &p); err != nil {
+		return err
+	}
+	*a = AuthRequest(p)
+	return nil
+}
+
+// decodeStrict decodes one JSON value into v, refusing a field v does not have.
+func decodeStrict(data []byte, v any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(v)
 }
 
 // Destination is an item of GET /destinations. icon_url is left out when the destination has none.
@@ -182,4 +215,15 @@ const (
 type DestinationPermissionOperation struct {
 	Op    string             `json:"op"`
 	Value Optional[[]string] `json:"value"`
+}
+
+// UnmarshalJSON decodes an operation and refuses a field it does not have, as EndpointRequest does.
+func (o *DestinationPermissionOperation) UnmarshalJSON(data []byte) error {
+	type plain DestinationPermissionOperation
+	var p plain
+	if err := decodeStrict(data, &p); err != nil {
+		return err
+	}
+	*o = DestinationPermissionOperation(p)
+	return nil
 }

@@ -299,4 +299,8 @@ var mssqlStatements = map[string]string{
 		FROM sources WITH (UPDLOCK, ROWLOCK) WHERE source_id = $1 AND org_id = $2 AND deleted_at IS NULL`,
 	"CDS-SRC-17": `SELECT key_id FROM source_api_keys WITH (UPDLOCK, ROWLOCK) WHERE source_id = $1 AND org_id = $2
 		ORDER BY created_at DESC, key_id`,
+
+	"CDS-DST-05": `SELECT destination_id, org_id, name, type, description, icon_url, enabled, endpoint, auth_type,
+		auth_config, created_at, updated_at
+		FROM destinations WITH (UPDLOCK, ROWLOCK) WHERE destination_id = $1 AND org_id = $2 AND deleted_at IS NULL`,
 }

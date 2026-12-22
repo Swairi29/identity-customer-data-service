@@ -84,6 +84,10 @@ func TestMain(m *testing.M) {
 		IdentityResolution: config.IdentityResolutionConfig{
 			UnificationWorkers: constants.DefaultUnificationWorkers,
 		},
+		// The destination secrets are sealed with this key: 32 zero bytes, base64 encoded.
+		Destination: config.DestinationConfig{
+			Secrets: config.DestinationSecretsConfig{EncryptionKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+		},
 	}
 	config.OverrideCDSRuntime(conf)
 	_ = log.Init("DEBUG")

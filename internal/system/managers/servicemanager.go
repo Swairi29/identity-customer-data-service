@@ -90,6 +90,7 @@ func (sm *ServiceManager) RegisterServices() error {
 	_ = services.NewIdentityResolutionService(routesMux)
 	_ = services.NewServiceCredentialsService(routesMux)
 	_ = services.NewSourceService(routesMux)
+	_ = services.NewDestinationService(routesMux)
 	if config.OrganizationManagementEnabled() {
 		_ = services.NewOrganizationService(routesMux)
 	}

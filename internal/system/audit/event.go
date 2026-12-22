@@ -52,6 +52,8 @@ const (
 	TargetSource                       = "source"
 	TargetSourceAPIKey                 = "source_api_key"
 	TargetSourcePermission             = "source_permission"
+	TargetDestination                  = "destination"
+	TargetDestinationPermission        = "destination_permission"
 )
 
 // Event describes one audited operation. Its name is always "<target type>.<action>", so the name
@@ -156,4 +158,14 @@ var (
 	// Permissions of sources. PUT and PATCH both change the permissions, so both record this event; the target ID
 	// is the source.
 	SourcePermissionUpdate = Event{TargetType: TargetSourcePermission, Action: ActionUpdate, IDParam: "sourceId"}
+
+	// Destinations. The ID of a new destination is not in the path, so the handler sets it with SetTargetID.
+	DestinationCreate = Event{TargetType: TargetDestination, Action: ActionCreate}
+	DestinationUpdate = Event{TargetType: TargetDestination, Action: ActionUpdate, IDParam: "destinationId"}
+	DestinationDelete = Event{TargetType: TargetDestination, Action: ActionDelete, IDParam: "destinationId"}
+
+	// Permissions of destinations. PUT and PATCH both change the permissions, so both record this event; the target
+	// ID is the destination.
+	DestinationPermissionUpdate = Event{TargetType: TargetDestinationPermission, Action: ActionUpdate,
+		IDParam: "destinationId"}
 )

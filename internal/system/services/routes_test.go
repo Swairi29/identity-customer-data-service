@@ -174,6 +174,18 @@ func TestSourceRoutes(t *testing.T) {
 	}
 }
 
+func TestDestinationRoutes(t *testing.T) {
+	setUp(t)
+	service := NewDestinationService(http.NewServeMux())
+
+	requireRoutesRequireAuthentication(t, tenantRouter(service.Route), []route{
+		{http.MethodPost, "/destinations"},
+		{http.MethodGet, "/destinations"},
+		{http.MethodGet, "/destinations/d-1"},
+		{http.MethodDelete, "/destinations/d-1"},
+	})
+}
+
 func TestAdminConfigRoutes(t *testing.T) {
 	setUp(t)
 	service := NewAdminConfigService(http.NewServeMux())
