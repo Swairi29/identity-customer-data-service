@@ -36,6 +36,7 @@ import (
 	_ "github.com/lib/pq"
 
 	adminConfigProvider "github.com/wso2/identity-customer-data-service/internal/admin_config/provider"
+	destinationService "github.com/wso2/identity-customer-data-service/internal/destination/service"
 	"github.com/wso2/identity-customer-data-service/internal/system/cache"
 	"github.com/wso2/identity-customer-data-service/internal/system/config"
 	"github.com/wso2/identity-customer-data-service/internal/system/cors"
@@ -121,6 +122,12 @@ func Run(cdsHome string) {
 	_, credentialsSupported := adapter.(idp.ServiceCredentialsVerifier)
 	if err := servicecreds.ValidateConfig(*cdsConfig, credentialsSupported); err != nil {
 		log.GetLogger().Error("Invalid service credentials configuration.", log.Error(err))
+		os.Exit(1)
+	}
+	// A destination key that is set but cannot seal stops the server here, rather than at the first destination
+	// saved with a secret.
+	if err := destinationService.ValidateConfig(*cdsConfig); err != nil {
+		log.GetLogger().Error("Invalid destination configuration.", log.Error(err))
 		os.Exit(1)
 	}
 	for _, warning := range secretWarnings(*cdsConfig, credentialsSupported) {

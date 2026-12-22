@@ -43,5 +43,10 @@ func secretWarnings(cfg config.Config, credentialsSupported bool) []string {
 			"under auth_server. Set SERVICE_CREDENTIALS_ENCRYPTION_KEY, in repository/conf/secrets.env or the "+
 			"environment, to the output of `openssl rand -base64 32`.")
 	}
+	if cfg.Destination.Secrets.EncryptionKey == "" {
+		warnings = append(warnings, "destination.secrets.encryption_key is empty, so CDD refuses to save a "+
+			"destination with API key, bearer, basic or OAuth2 auth. Set DESTINATION_SECRETS_ENCRYPTION_KEY, in "+
+			"repository/conf/secrets.env or the environment, to the output of `openssl rand -base64 32`.")
+	}
 	return warnings
 }

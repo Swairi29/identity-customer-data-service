@@ -653,4 +653,69 @@ var (
 		Code:    errorPrefix + "18029",
 		Message: "API key not found.",
 	}
+
+	// Destinations.
+	//   158xx - Server errors
+	//   181xx - Client errors
+
+	AddDestination = ErrorMessage{
+		Code:    errorPrefix + "15801",
+		Message: "Error while adding the destination.",
+	}
+
+	GetDestination = ErrorMessage{
+		Code:    errorPrefix + "15802",
+		Message: "Error while fetching the destination.",
+	}
+
+	ListDestinations = ErrorMessage{
+		Code:    errorPrefix + "15803",
+		Message: "Error while listing the destinations.",
+	}
+
+	UpdateDestination = ErrorMessage{
+		Code:    errorPrefix + "15804",
+		Message: "Error while updating the destination.",
+	}
+
+	DeleteDestination = ErrorMessage{
+		Code:    errorPrefix + "15805",
+		Message: "Error while deleting the destination.",
+	}
+
+	DestinationPermissions = ErrorMessage{
+		Code:    errorPrefix + "15806",
+		Message: "Error while updating the destination permissions.",
+	}
+
+	InvalidDestinationRequest = ErrorMessage{
+		Code:    errorPrefix + "18101",
+		Message: "Invalid destination request.",
+	}
+
+	InvalidDestinationID = ErrorMessage{
+		Code:        errorPrefix + "18102",
+		Message:     "Invalid destination ID.",
+		Description: "The destination ID must be a UUID.",
+	}
+
+	InvalidDestinationPermission = ErrorMessage{
+		Code:    errorPrefix + "18104",
+		Message: "Invalid destination permission.",
+	}
+
+	InvalidDestinationEndpoint = ErrorMessage{
+		Code:    errorPrefix + "18105",
+		Message: "Invalid destination endpoint.",
+	}
+
+	DestinationNotFound = ErrorMessage{
+		Code:    errorPrefix + "18106",
+		Message: "Destination not found.",
+	}
+
+	DestinationAlreadyExists = ErrorMessage{
+		Code:    errorPrefix + "18107",
+		Message: "Destination already exists.",
+	}
 )

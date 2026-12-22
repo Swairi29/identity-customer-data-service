@@ -62,7 +62,7 @@ func tableCount(t *testing.T, db *sql.DB) int {
 }
 
 func Test_initializeSQLiteSchema(t *testing.T) {
-	const expectedTables = 24 // 15 core, 3 identity resolution, 3 organization, and 3 sources tables
+	const expectedTables = 26 // 15 core, 3 identity resolution, 3 organization, 3 sources, and 2 destinations tables
 
 	db, path := openTestSQLite(t)
 
@@ -89,7 +89,7 @@ func Test_initializeSQLiteSchema(t *testing.T) {
 // Test_applySchemaStatements covers the fallback for drivers that reject a
 // multi-statement script.
 func Test_applySchemaStatements(t *testing.T) {
-	const expectedTables = 24 // 15 core, 3 identity resolution, 3 organization, and 3 sources tables
+	const expectedTables = 26 // 15 core, 3 identity resolution, 3 organization, 3 sources, and 2 destinations tables
 
 	db, _ := openTestSQLite(t)
 

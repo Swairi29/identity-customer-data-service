@@ -30,6 +30,7 @@ func secretsConfig(username, password, key string) config.Config {
 	cfg.AuthServer.AdminUsername = username
 	cfg.AuthServer.AdminPassword = password
 	cfg.IDP.ServiceCredentials.EncryptionKey = key
+	cfg.Destination.Secrets.EncryptionKey = "a-destination-key"
 	return cfg
 }
 
@@ -67,5 +68,14 @@ func TestSecretWarningsNameAMissingKeyOnlyWhereCredentialsAreSent(t *testing.T) 
 	// An identity provider that sends no credentials has no use for a key.
 	if warnings := secretWarnings(secretsConfig("admin", "secret", ""), false); len(warnings) != 0 {
 		t.Fatalf("expected no warning without service credentials, got %v", warnings)
+	}
+}
+
+func TestSecretWarningsNameAMissingDestinationKey(t *testing.T) {
+	cfg := secretsConfig("admin", "secret", "a-key")
+	cfg.Destination.Secrets.EncryptionKey = ""
+	warnings := secretWarnings(cfg, true)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "DESTINATION_SECRETS_ENCRYPTION_KEY") {
+		t.Fatalf("expected one warning naming DESTINATION_SECRETS_ENCRYPTION_KEY, got %v", warnings)
 	}
 }

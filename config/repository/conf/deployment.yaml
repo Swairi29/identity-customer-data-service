@@ -100,6 +100,18 @@ idp:
     encryption_key: "${SERVICE_CREDENTIALS_ENCRYPTION_KEY}"
     introspection_auth: "bearer_token"
 
+# Destinations: the systems CDS sends profile data to.
+#
+# encryption_key seals the secrets of the destinations (the API key, bearer
+# token, password or OAuth2 client secret CDS presents to a destination) at
+# rest. Generate one with `openssl rand -base64 32`, back it up and keep it the
+# same: secrets sealed with one key cannot be read with another. A key that is
+# set but not usable stops the server. Left empty, CDS still saves destinations
+# with no auth, and refuses, with a 500, to save one that has a secret.
+destination:
+  secrets:
+    encryption_key: "${DESTINATION_SECRETS_ENCRYPTION_KEY}"
+
 # Organization management: the organization tree, sub organization paths, and sharing with child
 # organizations. On in this shipped configuration: every database script and the inbuilt database
 # create the organization tables.
@@ -186,6 +198,15 @@ auth_server:
     source:delete:
       - "internal_cds_source_delete"
 
+    destination:view:
+      - "internal_cds_destination_view"
+    destination:create:
+      - "internal_cds_destination_create"
+    destination:update:
+      - "internal_cds_destination_update"
+    destination:delete:
+      - "internal_cds_destination_delete"
+
     identity_resolution:view:
       - "internal_cds_identity_resolution_view"
     identity_resolution:update:
@@ -220,6 +241,9 @@ auth_server:
 
     org:source:view:
       - "internal_org_cds_source_view"
+
+    org:destination:view:
+      - "internal_org_cds_destination_view"
 
     org:identity_resolution:view:
       - "internal_org_cds_identity_resolution_view"

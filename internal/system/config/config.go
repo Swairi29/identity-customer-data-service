@@ -287,6 +287,9 @@ type Config struct {
 	OrganizationManagement OrganizationManagementConfig `yaml:"organization_management"`
 
 	IdentityResolution IdentityResolutionConfig `yaml:"identity_resolution"`
+
+	// Destination holds the settings of the destinations, the systems CDS sends profile data to.
+	Destination DestinationConfig `yaml:"destination"`
 }
 
 // IDPConfig selects the identity provider of the deployment.
@@ -334,6 +337,24 @@ const (
 	IntrospectionAuthBearerToken       = "bearer_token"
 	IntrospectionAuthClientSecretBasic = "client_secret_basic"
 )
+
+// DestinationConfig holds the settings of the destinations.
+type DestinationConfig struct {
+	Secrets DestinationSecretsConfig `yaml:"secrets"`
+}
+
+// DestinationSecretsConfig governs the secrets CDS presents to destinations: an API key, a bearer token, a
+// password or an OAuth2 client secret.
+type DestinationSecretsConfig struct {
+	// EncryptionKey seals the secrets at rest: 32 bytes, base64 encoded, as `openssl rand -base64 32` prints.
+	// It is a key of its own, not idp.service_credentials.encryption_key, so that changing one cannot break the
+	// other. Left empty, CDS saves destinations without a secret and refuses one that has a secret. A key that
+	// is set but not usable stops the server.
+	//
+	// The secrets cannot be hashed instead: CDS has to present them to the destination, and a hash cannot be
+	// presented.
+	EncryptionKey string `yaml:"encryption_key"`
+}
 
 // OrganizationManagementConfig enables organization management. The organization tables must exist
 // before it is enabled.

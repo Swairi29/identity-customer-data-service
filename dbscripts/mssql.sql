@@ -384,3 +384,50 @@ CREATE TABLE dbo.source_attribute_permissions
 -- A schema attribute delete finds the permissions of the attribute through this index, not by scanning the table.
 CREATE INDEX idx_source_attribute_permissions_attribute_id ON dbo.source_attribute_permissions (attribute_id);
 END;
+
+-- Destinations: the systems CDS sends profile data to, such as a webhook or a Micro Integrator integration. A
+-- deleted destination keeps its row, with deleted_at set and its secret wiped, and frees its name: the name is
+-- unique among the destinations that are not deleted.
+-- endpoint and auth_config hold JSON of the settings that are not secret. The one secret of the auth type is
+-- sealed in auth_secret, under the key that auth_secret_key_id names.
+-- The binary collation makes the name case-sensitive. Timestamps are set by CDS, in UTC.
+IF OBJECT_ID(N'dbo.destinations', N'U') IS NULL
+BEGIN
+CREATE TABLE dbo.destinations
+(
+    destination_id     NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY,
+    org_id             NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    name               NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    type               NVARCHAR(32) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    description        NVARCHAR(1024) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    icon_url           NVARCHAR(2048) COLLATE Latin1_General_100_BIN2,
+    enabled            BIT NOT NULL,
+    endpoint           NVARCHAR(MAX) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    auth_type          NVARCHAR(32) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    auth_config        NVARCHAR(MAX) COLLATE Latin1_General_100_BIN2,
+    auth_secret        NVARCHAR(MAX) COLLATE Latin1_General_100_BIN2,
+    auth_secret_key_id NVARCHAR(64) COLLATE Latin1_General_100_BIN2,
+    created_at         DATETIME2(6) NOT NULL,
+    updated_at         DATETIME2(6) NOT NULL,
+    deleted_at         DATETIME2(6)
+);
+CREATE UNIQUE INDEX uq_destinations_org_id_name ON dbo.destinations (org_id, name) WHERE deleted_at IS NULL;
+CREATE INDEX idx_destinations_org_id_created ON dbo.destinations (org_id, created_at DESC);
+END;
+
+-- The attributes a destination may receive, one row per top-level schema attribute. An attribute without a row
+-- is never sent. A row goes with its destination, and with its schema attribute when that is deleted.
+-- The attribute's path is not stored: a read takes its name and mutability from the schema attribute, so a
+-- rename or a mutability change of the attribute shows at once.
+IF OBJECT_ID(N'dbo.destination_attribute_permissions', N'U') IS NULL
+BEGIN
+CREATE TABLE dbo.destination_attribute_permissions
+(
+    destination_id NVARCHAR(36) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES dbo.destinations (destination_id) ON DELETE CASCADE,
+    attribute_id   NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES dbo.profile_schema (attribute_id) ON DELETE CASCADE,
+    org_id         NVARCHAR(255) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    PRIMARY KEY (destination_id, attribute_id)
+);
+-- A schema attribute delete finds the permissions of the attribute through this index, not by scanning the table.
+CREATE INDEX idx_destination_attribute_permissions_attribute_id ON dbo.destination_attribute_permissions (attribute_id);
+END;

@@ -416,3 +416,44 @@ CREATE TABLE IF NOT EXISTS source_attribute_permissions
 );
 -- A schema attribute delete finds the permissions of the attribute through this index, not by scanning the table.
 CREATE INDEX IF NOT EXISTS idx_source_attribute_permissions_attribute_id ON source_attribute_permissions (attribute_id);
+
+-- Destinations: the systems CDS sends profile data to, such as a webhook or a Micro Integrator integration. A
+-- deleted destination keeps its row, with deleted_at set and its secret wiped, and frees its name: the name is
+-- unique among the destinations that are not deleted.
+-- endpoint and auth_config hold JSON of the settings that are not secret. The one secret of the auth type is
+-- sealed in auth_secret, under the key that auth_secret_key_id names. Timestamps are set by CDS, in UTC.
+CREATE TABLE IF NOT EXISTS destinations
+(
+    destination_id     VARCHAR(36)   NOT NULL PRIMARY KEY,
+    org_id             VARCHAR(255)  NOT NULL,
+    name               VARCHAR(255)  NOT NULL,
+    type               VARCHAR(32)   NOT NULL,
+    description        VARCHAR(1024) NOT NULL,
+    icon_url           VARCHAR(2048),
+    enabled            BOOLEAN       NOT NULL,
+    endpoint           TEXT          NOT NULL,
+    auth_type          VARCHAR(32)   NOT NULL,
+    auth_config        TEXT,
+    auth_secret        TEXT,
+    auth_secret_key_id VARCHAR(64),
+    created_at         TIMESTAMPTZ   NOT NULL,
+    updated_at         TIMESTAMPTZ   NOT NULL,
+    deleted_at         TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_destinations_org_id_name ON destinations (org_id, name) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_destinations_org_id_created ON destinations (org_id, created_at DESC);
+
+-- The attributes a destination may receive, one row per top-level schema attribute. An attribute without a row
+-- is never sent. A row goes with its destination, and with its schema attribute when that is deleted.
+-- The attribute's path is not stored: a read takes its name and mutability from the schema attribute, so a
+-- rename or a mutability change of the attribute shows at once.
+CREATE TABLE IF NOT EXISTS destination_attribute_permissions
+(
+    destination_id VARCHAR(36)  NOT NULL REFERENCES destinations (destination_id) ON DELETE CASCADE,
+    attribute_id   VARCHAR(255) NOT NULL REFERENCES profile_schema (attribute_id) ON DELETE CASCADE,
+    org_id         VARCHAR(255) NOT NULL,
+    PRIMARY KEY (destination_id, attribute_id)
+);
+-- A schema attribute delete finds the permissions of the attribute through this index, not by scanning the table.
+CREATE INDEX IF NOT EXISTS idx_destination_attribute_permissions_attribute_id
+    ON destination_attribute_permissions (attribute_id);

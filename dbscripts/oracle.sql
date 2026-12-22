@@ -347,5 +347,48 @@ BEGIN
     -- A schema attribute delete finds the permissions of the attribute through this index, not by scanning the
     -- table and locking it.
     ddl('CREATE INDEX idx_source_attribute_permissions_attribute_id ON source_attribute_permissions (attribute_id)');
+
+    -- Destinations: the systems CDS sends profile data to, such as a webhook or a Micro Integrator integration. A
+    -- deleted destination keeps its row, with deleted_at set and its secret wiped, and frees its name: the name is
+    -- unique among the destinations that are not deleted; Oracle compares text case-sensitively.
+    -- endpoint and auth_config hold JSON of the settings that are not secret. The one secret of the auth type is
+    -- sealed in auth_secret, under the key that auth_secret_key_id names. Timestamps are set by CDS, in UTC.
+    ddl(q'~CREATE TABLE destinations
+    (
+        destination_id     VARCHAR2(36 CHAR) NOT NULL PRIMARY KEY,
+        org_id             VARCHAR2(255 CHAR) NOT NULL,
+        name               VARCHAR2(255 CHAR) NOT NULL,
+        type               VARCHAR2(32 CHAR) NOT NULL,
+        description        VARCHAR2(1024 CHAR) NOT NULL,
+        icon_url           VARCHAR2(2048 CHAR),
+        enabled            NUMBER(1) NOT NULL CHECK (enabled IN (0, 1)),
+        endpoint           CLOB NOT NULL,
+        auth_type          VARCHAR2(32 CHAR) NOT NULL,
+        auth_config        CLOB,
+        auth_secret        CLOB,
+        auth_secret_key_id VARCHAR2(64 CHAR),
+        created_at         TIMESTAMP(6) WITH TIME ZONE NOT NULL,
+        updated_at         TIMESTAMP(6) WITH TIME ZONE NOT NULL,
+        deleted_at         TIMESTAMP(6) WITH TIME ZONE
+    )~');
+    -- Oracle has no partial index: a deleted destination's key is all NULL, and an all-NULL key is not indexed.
+    ddl(q'~CREATE UNIQUE INDEX uq_destinations_org_id_name ON destinations
+        (CASE WHEN deleted_at IS NULL THEN org_id END, CASE WHEN deleted_at IS NULL THEN name END)~');
+    ddl('CREATE INDEX idx_destinations_org_id_created ON destinations (org_id, created_at DESC)');
+
+    -- The attributes a destination may receive, one row per top-level schema attribute. An attribute without a row
+    -- is never sent. A row goes with its destination, and with its schema attribute when that is deleted.
+    -- The attribute's path is not stored: a read takes its name and mutability from the schema attribute, so a
+    -- rename or a mutability change of the attribute shows at once.
+    ddl(q'~CREATE TABLE destination_attribute_permissions
+    (
+        destination_id VARCHAR2(36 CHAR) NOT NULL REFERENCES destinations (destination_id) ON DELETE CASCADE,
+        attribute_id   VARCHAR2(255 CHAR) NOT NULL REFERENCES profile_schema (attribute_id) ON DELETE CASCADE,
+        org_id         VARCHAR2(255 CHAR) NOT NULL,
+        CONSTRAINT pk_destination_attribute_permissions PRIMARY KEY (destination_id, attribute_id)
+    )~');
+    -- A schema attribute delete finds the permissions of the attribute through this index, not by scanning the
+    -- table and locking it.
+    ddl('CREATE INDEX idx_destination_attribute_permissions_attribute_id ON destination_attribute_permissions (attribute_id)');
 END;
 /
