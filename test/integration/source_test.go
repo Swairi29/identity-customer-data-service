@@ -292,7 +292,7 @@ func Test_Source(t *testing.T) {
 
 		const updates = 10
 		errs := inParallel(updates, func(int) error {
-			_, err := sourceStore.UpdateSource(ctx, source.SourceID, org.ID, nil, func(r *model.SourceRecord) {
+			_, _, err := sourceStore.UpdateSource(ctx, source.SourceID, org.ID, nil, func(r *model.SourceRecord) {
 				r.Description += "+"
 			})
 			return err

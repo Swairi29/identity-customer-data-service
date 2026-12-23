@@ -163,16 +163,19 @@ func sourceRecordOf(row map[string]interface{}) *model.SourceRecord {
 // UpdateSource changes a source of the organization in one transaction: it locks the source's row, lets change
 // set the new values on it, and writes them. The lock makes two changes of the same source wait for each other,
 // so neither overwrites a field the other changed. permissions nil leaves the source's permissions as they are;
-// a list, possibly empty, replaces them all in the same transaction. It returns the stored source; nil when the
+// a list, possibly empty, replaces them all in the same transaction. It returns the stored source and its
+// permissions, sorted, read in the same transaction, so they are the ones this change left; nil when the
 // organization has no source with this ID, and then nothing is written; or ErrNameTaken when another source of
 // the organization has the new name, and then nothing is changed, the permissions included.
 func UpdateSource(ctx context.Context, sourceID, orgID string, permissions *[]PermissionRecord,
-	change func(source *model.SourceRecord)) (*model.SourceRecord, error) {
+	change func(source *model.SourceRecord)) (*model.SourceRecord, []string, error) {
 	var updated *model.SourceRecord
+	var stored []string
 	err := inTx(ctx, errors2.UpdateSource, "update a source", func(tx *dbmodel.Tx) error {
-		// The lock is read through query, with the transaction in the context, so its row comes back in the
-		// same form as every other read of this store.
-		results, err := query(dbmodel.ContextWithTx(ctx, tx), errors2.UpdateSource, "Failed to lock the source.",
+		// The reads go through query, with the transaction in the context, so their rows come back in the same
+		// form as every other read of this store.
+		txCtx := dbmodel.ContextWithTx(ctx, tx)
+		results, err := query(txCtx, errors2.UpdateSource, "Failed to lock the source.",
 			scripts.LockSource, sourceID, orgID)
 		if err != nil {
 			return err
@@ -198,13 +201,18 @@ func UpdateSource(ctx context.Context, sourceID, orgID string, permissions *[]Pe
 				return err
 			}
 		}
-		updated = source
+		read, err := query(txCtx, errors2.UpdateSource, "Failed to read the permissions of the source.",
+			scripts.GetSourcePermissions, sourceID, orgID)
+		if err != nil {
+			return err
+		}
+		updated, stored = source, permissionsOf(read)
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return updated, nil
+	return updated, stored, nil
 }
 
 // GetAllSources returns the sources of the organization, newest first, as the short summaries the list shows.

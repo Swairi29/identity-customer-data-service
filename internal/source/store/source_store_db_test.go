@@ -207,7 +207,7 @@ func TestSourceStoreServerErrors(t *testing.T) {
 		"GetAllSources": {func() error { _, err := GetAllSources(ctx, testOrgID); return err },
 			errors2.ListSources.Code},
 		"UpdateSource": {func() error {
-			_, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, noChange)
+			_, _, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, noChange)
 			return err
 		}, errors2.UpdateSource.Code},
 		"DeleteSource": {func() error { return DeleteSource(ctx, source.SourceID, testOrgID, time.Now()) },
@@ -462,7 +462,7 @@ func TestUpdateSource(t *testing.T) {
 	keyID := addSourceWithKey(t, source)
 	later := source.UpdatedAt.Add(time.Minute)
 
-	updated, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, func(r *model.SourceRecord) {
+	updated, _, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, func(r *model.SourceRecord) {
 		r.Name = "Mobile App v2"
 		r.UpdatedAt = later
 	})
@@ -490,7 +490,7 @@ func TestUpdateSourceRemovesTheIcon(t *testing.T) {
 	source.IconURL = testIconURL
 	addSourceWithKey(t, source)
 
-	_, err := UpdateSource(context.Background(), source.SourceID, testOrgID, nil, func(r *model.SourceRecord) {
+	_, _, err := UpdateSource(context.Background(), source.SourceID, testOrgID, nil, func(r *model.SourceRecord) {
 		r.IconURL = ""
 	})
 	require.NoError(t, err)
@@ -512,11 +512,11 @@ func TestUpdateSourceNotFound(t *testing.T) {
 		r.Name = "Changed"
 	}
 
-	got, err := UpdateSource(ctx, uuid.New().String(), testOrgID, nil, change)
+	got, _, err := UpdateSource(ctx, uuid.New().String(), testOrgID, nil, change)
 	require.NoError(t, err)
 	assert.Nil(t, got, "an unknown ID is not found")
 
-	got, err = UpdateSource(ctx, source.SourceID, "org-2", nil, change)
+	got, _, err = UpdateSource(ctx, source.SourceID, "org-2", nil, change)
 	require.NoError(t, err)
 	assert.Nil(t, got, "another organization's source is not found")
 
@@ -534,7 +534,7 @@ func TestUpdateSourceNameTaken(t *testing.T) {
 	addSourceWithKey(t, taken)
 	addSourceWithKey(t, source)
 
-	_, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, func(r *model.SourceRecord) {
+	_, _, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, func(r *model.SourceRecord) {
 		r.Name = "Web App"
 		r.Description = "Changed too"
 		r.UpdatedAt = r.UpdatedAt.Add(time.Minute)
@@ -546,11 +546,11 @@ func TestUpdateSourceNameTaken(t *testing.T) {
 	assert.Equal(t, source, *stored, "nothing is changed, not even the other fields or updated_at")
 
 	renameToWebApp := func(r *model.SourceRecord) { r.Name = "web app" }
-	updated, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, renameToWebApp)
+	updated, _, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, renameToWebApp)
 	require.NoError(t, err)
 	assert.Equal(t, "web app", updated.Name, "names are case-sensitive")
 
-	updated, err = UpdateSource(ctx, source.SourceID, testOrgID, nil, renameToWebApp)
+	updated, _, err = UpdateSource(ctx, source.SourceID, testOrgID, nil, renameToWebApp)
 	require.NoError(t, err)
 	assert.Equal(t, "web app", updated.Name, "a source may keep its own name")
 }
@@ -572,7 +572,7 @@ func TestUpdateSourceLosesNoChange(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, func(r *model.SourceRecord) {
+			_, _, err := UpdateSource(ctx, source.SourceID, testOrgID, nil, func(r *model.SourceRecord) {
 				r.Description += "x"
 			})
 			errs <- err
@@ -952,17 +952,19 @@ func TestUpdateSourcePermissions(t *testing.T) {
 	touch := func(r *model.SourceRecord) { r.UpdatedAt = r.UpdatedAt.Add(time.Minute) }
 
 	tier := []PermissionRecord{{Attribute: "traits.tier", AttributeID: "a-tier"}}
-	_, err := UpdateSource(ctx, source.SourceID, testOrgID, &tier, touch)
+	_, returned, err := UpdateSource(ctx, source.SourceID, testOrgID, &tier, touch)
 	require.NoError(t, err)
 	want := []string{"traits.tier"}
 	assert.Equal(t, want, storedPermissions(t, source.SourceID), "the list replaces the old permissions")
+	assert.Equal(t, want, returned, "the update returns the permissions it stored")
 
-	_, err = UpdateSource(ctx, source.SourceID, testOrgID, nil, touch)
+	_, returned, err = UpdateSource(ctx, source.SourceID, testOrgID, nil, touch)
 	require.NoError(t, err)
 	assert.Equal(t, want, storedPermissions(t, source.SourceID), "nil leaves them")
+	assert.Equal(t, want, returned, "and the update returns them")
 
 	none := []PermissionRecord{}
-	_, err = UpdateSource(ctx, source.SourceID, testOrgID, &none, func(r *model.SourceRecord) { r.Name = "Web App" })
+	_, _, err = UpdateSource(ctx, source.SourceID, testOrgID, &none, func(r *model.SourceRecord) { r.Name = "Web App" })
 	assert.ErrorIs(t, err, ErrNameTaken)
 	assert.Equal(t, want, storedPermissions(t, source.SourceID), "a name conflict keeps them")
 }

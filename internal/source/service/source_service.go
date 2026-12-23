@@ -175,7 +175,7 @@ func (s *SourceService) PatchSource(ctx context.Context, org orgModel.Ref, sourc
 	}
 
 	updatedAt := now()
-	source, err := store.UpdateSource(ctx, sourceID, org.ID, grants, func(source *model.SourceRecord) {
+	source, permissions, err := store.UpdateSource(ctx, sourceID, org.ID, grants, func(source *model.SourceRecord) {
 		if changes.Name != nil {
 			source.Name = *changes.Name
 		}
@@ -188,19 +188,22 @@ func (s *SourceService) PatchSource(ctx context.Context, org orgModel.Ref, sourc
 		source.UpdatedAt = updatedAt
 	})
 	if err != nil {
-		// Only a new name can clash: a source that keeps its name writes back a name no other source has.
+		// Only a new name can clash: a source that keeps its name writes back a name no other source has. Should
+		// one clash without a new name, it is not the client's fault, so it is a server error.
 		if errors.Is(err, store.ErrNameTaken) {
+			if changes.Name == nil {
+				return nil, errors2.NewServerError(errors2.ErrorMessage{
+					Code:        errors2.UpdateSource.Code,
+					Message:     errors2.UpdateSource.Message,
+					Description: "The source's own name clashed with another source.",
+				}, err)
+			}
 			return nil, nameTaken(*changes.Name)
 		}
 		return nil, err
 	}
 	if source == nil {
 		return nil, sourceNotFound(org, sourceID)
-	}
-
-	permissions, err := store.GetSourcePermissions(ctx, sourceID, org.ID)
-	if err != nil {
-		return nil, err
 	}
 	return &model.SourceUpdated{SourceID: source.SourceID, SourceDetails: detailsOf(*source, permissions)}, nil
 }
