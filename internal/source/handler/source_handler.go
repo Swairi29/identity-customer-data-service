@@ -23,6 +23,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -285,25 +286,32 @@ func changePermissions[Body any](w http.ResponseWriter, r *http.Request,
 // list for hundreds of attributes is a few tens of KB.
 const maxBodyBytes = 1 << 20
 
-// decodeBody reads the JSON body of a request into v, refusing a field v does not have and a body over
-// maxBodyBytes. When the body cannot be read, it writes the 400 and returns false.
+// decodeBody reads the JSON body of a request into v, refusing a field v does not have, anything after the first
+// JSON value, and a body over maxBodyBytes. When the body cannot be read, it writes the 400 and returns false.
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(v); err != nil {
-		description := utils.HandleDecodeError(err, "source")
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			description = "The request body must be at most 1 MiB."
+	err := decoder.Decode(v)
+	description := utils.HandleDecodeError(err, "source")
+	if err == nil {
+		// Decode reads only the first JSON value, so a second one is read to make sure nothing but whitespace
+		// follows: only then does it return io.EOF. decoder.More is not enough, as it returns false before a
+		// stray "}".
+		if err = decoder.Decode(&struct{}{}); errors.Is(err, io.EOF) {
+			return true
 		}
-		utils.HandleError(w, errors2.NewClientError(errors2.ErrorMessage{
-			Code:        errors2.InvalidSourceRequest.Code,
-			Message:     errors2.InvalidSourceRequest.Message,
-			Description: description,
-		}, http.StatusBadRequest))
-		return false
+		description = "The request body must be one JSON object, with nothing after it."
 	}
-	return true
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		description = "The request body must be at most 1 MiB."
+	}
+	utils.HandleError(w, errors2.NewClientError(errors2.ErrorMessage{
+		Code:        errors2.InvalidSourceRequest.Code,
+		Message:     errors2.InvalidSourceRequest.Message,
+		Description: description,
+	}, http.StatusBadRequest))
+	return false
 }
 
 // sourceIDOf returns the source ID of the path in lower case. When it is not a UUID, it writes the 400 and returns

@@ -363,7 +363,7 @@ CREATE TABLE IF NOT EXISTS sources
     icon_url    VARCHAR(2048),
     created_at  TIMESTAMP     NOT NULL,
     updated_at  TIMESTAMP     NOT NULL,
-    deleted_at  TIMESTAMP    
+    deleted_at  TIMESTAMP
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_sources_org_id_name ON sources (org_id, name) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_sources_org_id_created ON sources (org_id, created_at DESC);

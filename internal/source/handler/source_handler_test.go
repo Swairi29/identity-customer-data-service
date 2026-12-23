@@ -494,7 +494,8 @@ func TestSourcePermissionHandlers(t *testing.T) {
 }
 
 // TestSourcePermissionHandlersRefuseABadBody checks the body errors the handler owns: a permission that is not a
-// path string, such as an entry of the old format, and an unknown field, such as the add of the old patch.
+// path string, such as an entry of the old format, an unknown field, such as the add of the old patch or one
+// inside an operation, and data after the body.
 func TestSourcePermissionHandlersRefuseABadBody(t *testing.T) {
 	env := newSourceHandlerEnv(t)
 	_, created := env.add(t)
@@ -507,6 +508,11 @@ func TestSourcePermissionHandlersRefuseABadBody(t *testing.T) {
 		{env.h.PutSourcePermissions, http.MethodPut, `{"permissions":[{"attribute":"traits.tier"}]}`,
 			"Invalid type for field 'permissions"},
 		{env.h.PatchSourcePermissions, http.MethodPatch, `{"add":["traits.tier"]}`, `Unknown field "add"`},
+		// An operation is decoded inside an Optional, so it refuses unknown fields itself.
+		{env.h.PatchSourcePermissions, http.MethodPatch,
+			`{"operations":[{"op":"add","value":["traits.tier"],"extra":1}]}`, `Unknown field "extra"`},
+		// Anything after the body is refused, so a broken body cannot clear every permission.
+		{env.h.PutSourcePermissions, http.MethodPut, `{"permissions":[]} garbage`, "nothing after it"},
 	} {
 		recorder := env.call(t, tc.handler, tc.method, env.auth.ValidToken, tc.body, created.SourceID)
 		assert.Equal(t, http.StatusBadRequest, recorder.Code, tc.body)

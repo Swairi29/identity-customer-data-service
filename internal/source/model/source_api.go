@@ -19,6 +19,8 @@
 package model
 
 import (
+	"bytes"
+	"encoding/json"
 	"slices"
 	"time"
 )
@@ -82,6 +84,21 @@ const (
 type SourcePermissionOperation struct {
 	Op    string             `json:"op"`
 	Value Optional[[]string] `json:"value"`
+}
+
+// UnmarshalJSON decodes an operation and refuses a field it does not have, as the contract's
+// additionalProperties: false asks. The handler's decoder refuses unknown fields only in the objects it decodes
+// itself; the operations sit inside an Optional, which decodes them with json.Unmarshal and would accept them.
+func (o *SourcePermissionOperation) UnmarshalJSON(data []byte) error {
+	type plain SourcePermissionOperation // the same fields, without this method, so decoding it does not recurse
+	var p plain
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&p); err != nil {
+		return err
+	}
+	*o = SourcePermissionOperation(p)
+	return nil
 }
 
 // Source is an item of GET /sources. icon_url is left out when the source has none.
